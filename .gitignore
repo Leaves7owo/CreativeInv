@@ -1,0 +1,28 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Run and logs
+run/
+logs/
+crash-reports/
+*.log
+
+# Tooling
+.mcdev/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local backup (not uploaded)
+CHANGELOG.backup.md
