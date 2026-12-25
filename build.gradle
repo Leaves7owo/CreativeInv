@@ -69,6 +69,7 @@ def replaceProperties = [
 ]
 
 processResources {
+    filteringCharset = 'UTF-8'
     inputs.properties(replaceProperties)
     filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) { expand replaceProperties }
     from('LICENSE')
