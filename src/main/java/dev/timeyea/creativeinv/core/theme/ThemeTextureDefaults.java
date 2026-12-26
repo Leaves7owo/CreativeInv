@@ -15,7 +15,7 @@ public final class ThemeTextureDefaults {
         return switch (preset) {
             case PARCHMENT -> SurfaceTexture.PAPER;
             case INK -> SurfaceTexture.FINE_PAPER;
-            case VANILLA -> SurfaceTexture.STONE;
+            case VANILLA, CLASSIC_DARK -> SurfaceTexture.STONE;
             default -> SurfaceTexture.NONE;
         };
     }

@@ -2,7 +2,6 @@ package dev.timeyea.creativeinv.menu.client.creative;
 
 import dev.timeyea.creativeinv.core.gfx.Anim;
 import dev.timeyea.creativeinv.core.gfx.Ease;
-import dev.timeyea.creativeinv.core.gfx.Fonts;
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
 import dev.timeyea.creativeinv.core.gfx.ItemBatch;
@@ -161,6 +160,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private CreativeModeTab offered;
    private boolean taken;
    private final List<CreativeInventoryScreen.Entry> entries = new ArrayList<>();
+   private final Map<String, Component> groupLabels = new HashMap<>();
    private List<CreativeModeTab> listed = List.of();
    private ModGroupLayout.Layout shownLayout = ModGroupLayout.EMPTY;
    private Set<String> singleGroups = Set.of();
@@ -235,7 +235,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    public int swapX() {
-      return this.leftPos + this.gridX + 16 + this.font.width(this.heading(name(current()))) + 8;
+      return this.leftPos + this.gridX + 16 + this.font.width(name(current())) + 8;
    }
 
    public int swapY() {
@@ -330,21 +330,6 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private static boolean headingSafe(Component text) {
-      String raw = text.getString();
-      for (int i = 0; i < raw.length(); i++) {
-         char c = raw.charAt(i);
-         if (c < 32 || c > 126) {
-            return false;
-         }
-      }
-      return true;
-   }
-
-   private Component heading(Component text) {
-      return headingSafe(text) ? Fonts.heading(text) : text;
-   }
-
    private void measure() {
       int sidebarWidth = this.sideDragWidth >= 0 ? this.sideDragWidth : CreativeConfig.sidebarWidth();
       CreativeLayout layout = CreativeLayout.compute(this.width, this.height,
@@ -405,6 +390,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          }
 
+         this.groupLabels.clear();
+         for (Map.Entry<String, List<CreativeModeTab>> group : groups.entrySet()) {
+            this.groupLabels.put(group.getKey(), groupLabel(group.getKey(), group.getValue()));
+         }
+
          if (inventory != null) {
             this.entries.add(new CreativeInventoryScreen.Entry(inventory, null, null, false));
          }
@@ -462,7 +452,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
       boolean game = "minecraft".equals(namespace);
       if (!game && members.size() == 1) {
-         // A single-tab mod is its own one-row first-level item: mod icon + mod name.
+         // A single-tab mod is its own one-row first-level item: tab icon + localized tab title.
          this.entries.add(new CreativeInventoryScreen.Entry(members.get(0), modName(namespace), namespace, true));
          return;
       }
@@ -519,9 +509,22 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private static Component modName(String namespace) {
-      String name = ForgeCompat.modName(namespace);
-      return Component.literal(name.isBlank() ? namespace : name);
+   private Component modName(String namespace) {
+      Component label = this.groupLabels.get(namespace);
+      return label != null
+         ? label
+         : Component.literal(ModGroupLabels.fallbackName(namespace, ForgeCompat.modName(namespace)));
+   }
+
+   private static Component groupLabel(String namespace, List<CreativeModeTab> members) {
+      if (!members.isEmpty()) {
+         CreativeModeTab tab = members.get(0);
+         Component tabName = tab.getDisplayName();
+         if (ModGroupLabels.preferTabName(members.size(), tabName.getString())) {
+            return tabName;
+         }
+      }
+      return Component.literal(ModGroupLabels.fallbackName(namespace, ForgeCompat.modName(namespace)));
    }
 
    private void reveal() {
@@ -942,11 +945,29 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    @Override
    public int getSlotColor(int index) {
-      if (this.box != null && index == 0 && !inventoryTab()) {
-         return 0;
+      if (this.box != null && !inventoryTab()) {
+         if (index == 0 || this.isCreativeHotbarSlot(index)) {
+            return 0;
+         }
       }
 
       return super.getSlotColor(index);
+   }
+
+   private boolean isCreativeHotbarSlot(int index) {
+      if (this.minecraft == null || this.minecraft.player == null) {
+         return false;
+      }
+
+      List<Slot> slots = ((ItemPickerMenu)this.menu).slots;
+      if (index < 0 || index >= slots.size()) {
+         return false;
+      }
+
+      Slot slot = slots.get(index);
+      return slot.container == this.minecraft.player.getInventory()
+         && slot.getContainerSlot() >= 0
+         && slot.getContainerSlot() < 9;
    }
 
    private boolean inField(int x, int y) {
@@ -1820,7 +1841,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          this.grid(g, look);
       }
 
-      this.dock(g, look, tab);
+      this.dock(g, look, tab, mouseX, mouseY);
    }
 
    private static Component name(CreativeModeTab tab) {
@@ -2050,7 +2071,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          int x = this.leftPos;
          int y = this.topPos;
          int textY = y + 7 + 4;
-         Component title = this.heading(name(tab));
+         Component title = name(tab);
          int fbx = x + this.foldX();
          int fby = y + this.foldY();
          boolean foldHover = mouseX >= fbx - 1 && mouseX < fbx + 13 && mouseY >= fby - 1 && mouseY < fby + 13;
@@ -2188,7 +2209,23 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
        }
     }
 
-   private void item(ItemStack stack, int cellX, int cellY) {
+    /** Draws the themed hover fill; bordered styles keep their 1px slot frame visible. */
+    private static void highlight(GuiGraphics g, int x, int y, int cell, GridStyle style) {
+       SlotHighlight.Box box = SlotHighlight.highlightBox(style);
+       int color = Theme.current().slots().highlight();
+       if (cell == SlotHighlight.SLOT) {
+          g.fill(x + box.x(), y + box.y(), x + box.x() + box.width(), y + box.y() + box.height(), color);
+       } else {
+          float scale = cell / (float)SlotHighlight.SLOT;
+          g.pose().pushPose();
+          g.pose().translate((float)x, (float)y, 0.0F);
+          g.pose().scale(scale, scale, 1.0F);
+          g.fill(box.x(), box.y(), box.x() + box.width(), box.y() + box.height(), color);
+          g.pose().popPose();
+       }
+    }
+
+    private void item(ItemStack stack, int cellX, int cellY) {
       if (!stack.isEmpty()) {
          this.batch.add(stack, cellX + 1, cellY + 1);
       }
@@ -2212,10 +2249,22 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          }
 
+         if (Theme.current().gridStyle() == GridStyle.SOLID) {
+            if (scale == 1.0F) {
+               ReskinDraw.solidBlockEdges(g, gx, gy, across * 18, this.rows * 18);
+            } else {
+               g.pose().pushPose();
+               g.pose().translate((float)gx, (float)gy, 0.0F);
+               g.pose().scale(scale, scale, 1.0F);
+               ReskinDraw.solidBlockEdges(g, 0, 0, across * 18, this.rows * 18);
+               g.pose().popPose();
+            }
+         }
+
          if (this.aimed && this.aimGrid) {
             int hx = this.leftPos + this.aimX;
             int hy = this.topPos + this.aimY;
-            g.fill(hx, hy, hx + cell, hy + cell, Theme.current().slots().highlight());
+            highlight(g, hx, hy, cell, Theme.current().gridStyle());
          }
       });
       List<ItemStack> items = ((ItemPickerMenu)this.menu).items;
@@ -2256,6 +2305,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       int x = this.leftPos;
       int y = this.topPos;
       boolean checker = Theme.current().gridStyle() == GridStyle.CHECKER;
+      boolean solid = Theme.current().gridStyle() == GridStyle.SOLID;
       int border = Theme.current().slots().border();
       g.drawManaged(() -> {
          if (checker) {
@@ -2282,6 +2332,15 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             int col = i % 9;
             int row = i / 9;
              well(g, x + this.midX + col * 18, y + this.mainY + row * 18, ((col + row) & 1) != 0);
+         }
+
+         if (solid) {
+            for (int[] span : this.armorSpans()) {
+               ReskinDraw.solidBlockEdges(g, x + span[0], y + span[1], span[2], span[3]);
+            }
+            ReskinDraw.solidBlockEdges(g, x + this.offX, y + this.offY, 18, 18);
+            ReskinDraw.solidBlockEdges(g, x + this.binX, y + this.binY, 18, 18);
+            ReskinDraw.solidBlockEdges(g, x + this.midX, y + this.mainY, 9 * 18, 3 * 18);
          }
       });
       Icons.draw(g, Icon.TRASH, x + this.binX + 3, y + this.binY + 3, 12, look.dim());
@@ -2310,48 +2369,65 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private void outlineArmor(GuiGraphics g, int x, int y, int border) {
+   /** Contiguous armor-slot blocks in screen-local coordinates, used by outlines and solid edges. */
+   private List<int[]> armorSpans() {
+      List<int[]> spans = new ArrayList<>(4);
       boolean sameRow = true;
       for (int i = 1; i < 4; i++) {
          sameRow &= this.armY[i] == this.armY[0];
       }
       if (sameRow) {
-         UiDraw.outline(g, x + this.armX[0] - 1, y + this.armY[0] - 1, 4 * 18 + 2, 20, border, 0);
-         return;
+         spans.add(new int[]{this.armX[0], this.armY[0], 4 * 18, 18});
+         return spans;
       }
-      boolean[] drawn = new boolean[4];
+      boolean[] group = new boolean[4];
       for (int i = 0; i < 4; i++) {
-         if (drawn[i]) {
+         if (group[i]) {
             continue;
          }
          int minY = this.armY[i];
          int maxY = this.armY[i];
          for (int j = i; j < 4; j++) {
             if (this.armX[j] == this.armX[i]) {
-               drawn[j] = true;
+               group[j] = true;
                minY = Math.min(minY, this.armY[j]);
                maxY = Math.max(maxY, this.armY[j]);
             }
          }
-         UiDraw.outline(g, x + this.armX[i] - 1, y + minY - 1, 20, maxY - minY + 20, border, 0);
+         spans.add(new int[]{this.armX[i], minY, 18, maxY - minY + 18});
+      }
+      return spans;
+   }
+
+   private void outlineArmor(GuiGraphics g, int x, int y, int border) {
+      for (int[] span : this.armorSpans()) {
+         UiDraw.outline(g, x + span[0] - 1, y + span[1] - 1, span[2] + 2, span[3] + 2, border, 0);
       }
    }
 
-   private void dock(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab) {
+    private void dock(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab, int mouseX, int mouseY) {
       boolean inventory = tab.getType() == Type.INVENTORY;
       int x = this.leftPos;
       int y = this.topPos + this.hotbarY;
       int hx = x + (inventory ? this.midX : this.hotbarX);
       boolean checker = Theme.current().gridStyle() == GridStyle.CHECKER;
       int border = Theme.current().slots().border();
+      int hotbarHover = inventory ? -1 : SlotHighlight.hotbarColumn(mouseX, mouseY, hx, y);
       g.drawString(this.font, Component.translatable("creativeinv.menu.creative.hotbar"), hx, y - 11, look.dim(), look.shadow());
       g.drawManaged(() -> {
          if (checker) {
             UiDraw.outline(g, hx - 1, y - 1, 9 * 18 + 2, 20, border, 0);
          }
 
-         for (int cx = 0; cx < 9; cx++) {
+         for (int cx = 0; cx < SlotHighlight.HOTBAR_SLOTS; cx++) {
              well(g, hx + cx * 18, y, (cx & 1) != 0);
+         }
+
+         ReskinDraw.solidBlockEdges(g, hx, y, 9 * 18, 18);
+
+         if (hotbarHover >= 0) {
+            int hxp = hx + hotbarHover * SlotHighlight.SLOT;
+            highlight(g, hxp, y, SlotHighlight.SLOT, Theme.current().gridStyle());
          }
       });
       if (this.recentN > 0 && !inventory) {
@@ -2361,14 +2437,16 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                UiDraw.outline(g, x + this.recentX - 1, y - 1, this.recentN * 18 + 2, 20, border, 0);
             }
 
-            for (int cx = 0; cx < this.recentN; cx++) {
-                well(g, x + this.recentX + cx * 18, y, (cx & 1) != 0);
-            }
+             for (int cx = 0; cx < this.recentN; cx++) {
+                 well(g, x + this.recentX + cx * 18, y, (cx & 1) != 0);
+             }
 
-            if (this.aimed && !this.aimGrid) {
+             ReskinDraw.solidBlockEdges(g, x + this.recentX, y, this.recentN * 18, 18);
+
+             if (this.aimed && !this.aimGrid) {
                int ax = this.leftPos + this.aimX;
                int hy = this.topPos + this.aimY;
-               g.fill(ax, hy, ax + 18, hy + 18, Theme.current().slots().highlight());
+               highlight(g, ax, hy, SlotHighlight.SLOT, Theme.current().gridStyle());
             }
          });
 

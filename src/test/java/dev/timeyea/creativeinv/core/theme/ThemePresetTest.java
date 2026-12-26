@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
 class ThemePresetTest {
 
     private static final List<String> EXPECTED_IDS = List.of(
-         "graphite", "porcelain", "ink", "rose", "midnight",
-         "obsidian", "jade", "neon", "wine", "parchment", "vanilla");
+         "porcelain", "ink", "rose", "midnight",
+         "obsidian", "jade", "neon", "wine", "parchment", "vanilla", "classic_dark");
 
    @Test
    void idsAreUniqueAndContainEveryBuiltInTheme() {
@@ -30,16 +30,18 @@ class ThemePresetTest {
    }
 
    @Test
-    void normalizeIsCaseInsensitiveAndFallsBackToGraphite() {
-      assertEquals("midnight", ThemePreset.normalize("  MIDNIGHT "));
-      assertEquals("vanilla", ThemePreset.normalize("Vanilla"));
-      assertEquals("graphite", ThemePreset.normalize("huge"));
-      assertEquals("graphite", ThemePreset.normalize(""));
-      assertEquals("graphite", ThemePreset.normalize(null));
-      assertSame(ThemePreset.ROSE, ThemePreset.byId("Rose"));
-      assertSame(ThemePreset.GRAPHITE, ThemePreset.byId("unknown"));
-      assertSame(ThemePreset.GRAPHITE, ThemePreset.byId(null));
-      assertSame(ThemePreset.GRAPHITE, ThemePreset.byId("slate"));
+    void normalizeIsCaseInsensitiveAndFallsBackToClassicGray() {
+       assertEquals("midnight", ThemePreset.normalize("  MIDNIGHT "));
+       assertEquals("vanilla", ThemePreset.normalize("Vanilla"));
+       assertEquals("classic_dark", ThemePreset.normalize("graphite"));
+       assertEquals("classic_dark", ThemePreset.normalize("slate"));
+       assertEquals("vanilla", ThemePreset.normalize("huge"));
+       assertEquals("vanilla", ThemePreset.normalize(""));
+       assertEquals("vanilla", ThemePreset.normalize(null));
+       assertSame(ThemePreset.ROSE, ThemePreset.byId("Rose"));
+       assertSame(ThemePreset.VANILLA, ThemePreset.byId("unknown"));
+       assertSame(ThemePreset.VANILLA, ThemePreset.byId(null));
+       assertSame(ThemePreset.CLASSIC_DARK, ThemePreset.byId("slate"));
    }
 
    @Test
@@ -63,14 +65,9 @@ class ThemePresetTest {
    }
 
    @Test
-    void onlyGraphiteFollowsTheConfiguredAccent() {
+    void allBuiltInThemesKeepTheirBuiltInAccent() {
       int configured = 0xFF00FF00;
-      assertEquals(configured, ThemePreset.GRAPHITE.palette(configured).accent());
       for (ThemePreset preset : ThemePreset.values()) {
-         if (preset == ThemePreset.GRAPHITE) {
-            continue;
-         }
-
          Palette a = preset.palette(0xFF00FF00);
          Palette b = preset.palette(0xFF123456);
          assertEquals(a.accent(), b.accent(), preset.id() + " should keep its built-in accent");
@@ -79,16 +76,14 @@ class ThemePresetTest {
    }
 
    @Test
-    void modernThemesUseDarkChromeAndOnlyGraphiteIsTranslucent() {
+    void modernThemesUseDarkChromeAndNoThemeIsTranslucent() {
       for (ThemePreset preset : ThemePreset.values()) {
-         if (preset == ThemePreset.VANILLA) {
+         if (preset == ThemePreset.VANILLA || preset == ThemePreset.CLASSIC_DARK) {
             assertEquals(Skin.VANILLA, preset.skin());
-            assertTrue(!preset.translucent());
          } else {
             assertEquals(Skin.DARK, preset.skin());
          }
-         assertEquals(preset == ThemePreset.GRAPHITE, preset.translucent(),
-                preset.id() + ": only Graphite may keep translucent panels");
+         assertFalse(preset.translucent(), preset.id() + ": built-in themes are opaque");
       }
    }
 
@@ -96,7 +91,7 @@ class ThemePresetTest {
     void themeIdsAreDistinctFromUnusedValues() {
        Set<String> ids = new HashSet<>(ThemePreset.ids());
        assertEquals(11, ids.size());
-       assertEquals("graphite", ThemePreset.normalize("Slate "));
+       assertEquals("classic_dark", ThemePreset.normalize("Slate "));
     }
 
     @Test
@@ -139,7 +134,7 @@ class ThemePresetTest {
           assertTrue(Colors.contrast(s.fill(), p.surface()) >= 1.1, id + ": slot should stand out from panel");
           assertTrue(Colors.contrast(s.border(), s.fill()) >= 1.1, id + ": slot border too faint");
        }
-        for (String id : List.of("graphite", "midnight", "obsidian", "jade", "neon", "wine")) {
+        for (String id : List.of("midnight", "obsidian", "jade", "neon", "wine", "classic_dark")) {
           ThemePreset preset = ThemePreset.byId(id);
           Palette p = preset.palette(0xFF8A1C1C);
           SlotStyle s = preset.slotStyle(p, Palette.dark(p.accent()));
@@ -162,9 +157,9 @@ class ThemePresetTest {
    }
 
     @Test
-    void noPresetStartsAsCheckerboardAndRemovedRainbowFallsBackToGraphite() {
-       assertEquals("graphite", ThemePreset.normalize("rainbow"));
-       assertSame(ThemePreset.GRAPHITE, ThemePreset.byId("rainbow"));
+    void noPresetStartsAsCheckerboardAndRemovedRainbowFallsBackToClassicGray() {
+       assertEquals("vanilla", ThemePreset.normalize("rainbow"));
+       assertSame(ThemePreset.VANILLA, ThemePreset.byId("rainbow"));
        for (ThemePreset preset : ThemePreset.values()) {
           Palette p = preset.palette(0xFF8A1C1C);
           SlotStyle s = preset.slotStyle(p, Palette.dark(p.accent()));

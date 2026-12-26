@@ -10,8 +10,10 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>Modern presets use the rounded/translucent {@link Skin#DARK} chrome with their
  * own palette (some of them are light). {@link #VANILLA} is "Classic Gray": the
- * professionally designed vanilla-style chrome - flat, square {@link Skin#VANILLA}
- * panels in the classic gray GUI colours. {@link #PARCHMENT} is a warm paper
+ * vanilla-style chrome - flat, square {@link Skin#VANILLA}
+ * panels in the classic gray GUI colours. {@link #CLASSIC_DARK} is the dark
+ * variant of that classic chrome, using the dark-mode bevel colours while
+ * keeping square corners and the classic inset slot. {@link #PARCHMENT} is a warm paper
  * modern theme whose frame colours follow the light bevel, dark outer line and
  * paper body of the Lithos resource pack, while its wells stay deliberately
  * deeper than the paper so item silhouettes remain clear. The item-well look is
@@ -19,7 +21,6 @@ import org.jetbrains.annotations.Nullable;
  * classic inset slot.</p>
  */
 public enum ThemePreset {
-    GRAPHITE("graphite", Skin.DARK, true, false),
     PORCELAIN("porcelain", Skin.DARK, false, false),
     INK("ink", Skin.DARK, false, false),
     ROSE("rose", Skin.DARK, false, false),
@@ -29,7 +30,8 @@ public enum ThemePreset {
     NEON("neon", Skin.DARK, false, false),
     WINE("wine", Skin.DARK, false, false),
     PARCHMENT("parchment", Skin.DARK, false, false),
-    VANILLA("vanilla", Skin.VANILLA, false, false);
+    VANILLA("vanilla", Skin.VANILLA, false, false),
+    CLASSIC_DARK("classic_dark", Skin.VANILLA, false, false);
 
     private static final List<String> IDS = buildIds();
 
@@ -82,11 +84,16 @@ public enum ThemePreset {
     public static String normalize(@Nullable String id) {
         if (id != null) {
             String lower = id.trim().toLowerCase(Locale.ROOT);
+            // "graphite" and its even older id "slate" were the previous dark default;
+            // migrate them to Classic Dark instead of dropping the user's dark look.
+            if ("graphite".equals(lower) || "slate".equals(lower)) {
+                return ThemePreset.CLASSIC_DARK.id;
+            }
             if (IDS.contains(lower)) {
                 return lower;
             }
         }
-        return ThemePreset.GRAPHITE.id;
+        return ThemePreset.VANILLA.id;
     }
 
     public static ThemePreset byId(@Nullable String id) {
@@ -96,17 +103,16 @@ public enum ThemePreset {
                 return preset;
             }
         }
-        return ThemePreset.GRAPHITE;
+        return ThemePreset.VANILLA;
     }
 
     /**
-     * Palette for this preset. Only the default dark theme (Graphite) follows the configured accent
-     * colour; every other preset is a fixed built-in palette tuned for readable text and
-     * clear item slots.
+     * Palette for this preset. Every built-in preset has a fixed palette tuned
+     * for readable text and clear item slots; {@code configuredAccent} is kept
+     * for source compatibility.
      */
     public Palette palette(int configuredAccent) {
         return switch (this) {
-            case GRAPHITE -> Palette.dark(configuredAccent);
             case PORCELAIN -> of(
                     "F3F4F6", "E9EBEF", "FFFFFF", "F0F2F5", "DFE4EB",
                     "D5DAE1", "8C97A6", "161B22", "4B5563", "606B7A",
@@ -143,6 +149,10 @@ public enum ThemePreset {
                     "C7A78B", "B79679", "D2B398", "DBC0A6", "E6D2BA",
                     "D8BCA6", "575055", "2E241B", "3A2C20", "5A4838",
                     "7A4E26", "631608", "1B3418", "4A2902", 0xB3000000, 0x66000000);
+            case CLASSIC_DARK -> of(
+                    "4F4F4F", "383838", "383838", "474747", "4F4F4F",
+                    "666666", "161616", "FFFFFF", "D8D8D8", "B0B0B0",
+                    "7FB356", "F87171", "34D399", "FBBF24", 0xB3000000, 0x66000000);
             case VANILLA -> of(
                     "C6C6C6", "B0B0B0", "B8B8B8", "CACACA", "E0E0E0",
                     "8B8B8B", "373737", "303030", "464646", "525252",
@@ -179,6 +189,7 @@ public enum ThemePreset {
             case ROSE -> lightSlot(palette, "EACFD8", "C79CAE");
             case PARCHMENT -> parchmentSlot(palette);
             case VANILLA -> vanillaSlot(palette);
+            case CLASSIC_DARK -> classicDarkSlot(palette);
             default -> darkSlot(palette);
         };
     }
@@ -226,6 +237,13 @@ public enum ThemePreset {
         return new SlotStyle(fill, fill, Colors.withAlpha(palette.borderStrong(), 208),
                 Colors.withAlpha(0, 72), Colors.withAlpha(0xFFFFFF, 10), 0x80FFFFFF,
                 SlotStyle.deriveBevelDark(fill), SlotStyle.deriveBevelLight(fill));
+    }
+
+    private static SlotStyle classicDarkSlot(Palette palette) {
+        int fill = hex("383838");
+        return new SlotStyle(fill, fill, Colors.withAlpha(hex("161616"), 208),
+                Colors.withAlpha(0, 72), Colors.withAlpha(hex("666666"), 140), 0x80FFFFFF,
+                hex("161616"), hex("666666"));
     }
 
     private static SlotStyle parchmentSlot(Palette palette) {

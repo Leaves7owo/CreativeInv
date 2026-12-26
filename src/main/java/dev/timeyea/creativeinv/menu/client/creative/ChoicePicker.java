@@ -150,8 +150,9 @@ public final class ChoicePicker implements Popup {
         GridStyle style = GridStyle.byId(styleId);
         SlotStyle base = preset.slotStyle(chrome, container);
         SlotStyle slots = base.withGrid(style, preset.checkerStyle(chrome, container));
-        int cell = Math.max(4, Math.min((h - 2) / 2, (w - 2) / 2) - 1);
-        int gap = 2;
+        boolean solid = style == GridStyle.SOLID;
+        int cell = Math.max(4, Math.min((h - 2) / 2, (w - 2) / 2) - (solid ? 0 : 1));
+        int gap = solid ? 0 : 2;
         int total = cell * 2 + gap;
         int ox = x + (w - total) / 2;
         int oy = y + (h - total) / 2;
@@ -160,13 +161,10 @@ public final class ChoicePicker implements Popup {
                 int sx = ox + col * (cell + gap);
                 int sy = oy + row * (cell + gap);
                 boolean alternate = ((row + col) & 1) != 0;
-                int radius = Math.min(2, cell / 3);
+                int radius = Math.min(1, cell / 8);
                 switch (style) {
                     case CHECKER -> g.fill(sx, sy, sx + cell, sy + cell, slots.fill(alternate));
-                    case CARD -> {
-                        UiDraw.pixelRound(g, sx, sy, cell, cell, slots.fill(), radius);
-                        UiDraw.outline(g, sx, sy, cell, cell, slots.border(), radius);
-                    }
+                    case CARD -> UiDraw.pixelRound(g, sx, sy, cell, cell, slots.fill(), radius);
                     case BEVEL -> {
                         g.fill(sx, sy, sx + cell, sy + cell, slots.fill());
                         g.fill(sx, sy, sx + cell, sy + 1, slots.bevelDark());
@@ -174,12 +172,15 @@ public final class ChoicePicker implements Popup {
                         g.fill(sx, sy + cell - 1, sx + cell, sy + cell, slots.bevelLight());
                         g.fill(sx + cell - 1, sy, sx + cell, sy + cell, slots.bevelLight());
                     }
-                    default -> {
-                        g.fill(sx, sy, sx + cell, sy + cell, slots.fill());
-                        UiDraw.outline(g, sx, sy, cell, cell, slots.border(), 0);
-                    }
+                    default -> g.fill(sx, sy, sx + cell, sy + cell, slots.fill());
                 }
             }
+        }
+        if (solid) {
+            int border = slots.border();
+            UiDraw.outline(g, ox, oy, total, total, border, 0);
+            g.fill(ox + cell, oy, ox + cell + 1, oy + total, border);
+            g.fill(ox, oy + cell, ox + total, oy + cell + 1, border);
         }
     }
 

@@ -11,7 +11,8 @@ class ThemeSelectionTest {
         List<ThemePreset> dark = ThemeGroups.dark();
         assertEquals(-1, ThemeSelection.initialCursor(dark, ThemePreset.VANILLA));
         assertEquals(0, ThemeSelection.initialCursor(ThemeGroups.light(), ThemePreset.VANILLA));
-        assertEquals(0, ThemeSelection.initialCursor(dark, ThemePreset.GRAPHITE));
+        assertEquals(0, ThemeSelection.initialCursor(dark, ThemePreset.CLASSIC_DARK));
+        assertEquals(1, ThemeSelection.initialCursor(dark, ThemePreset.MIDNIGHT));
     }
 
     @Test

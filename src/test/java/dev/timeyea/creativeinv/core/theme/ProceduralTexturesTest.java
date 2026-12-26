@@ -17,8 +17,10 @@ class ProceduralTexturesTest {
         assertEquals(SurfaceTexture.PAPER, ThemeTextureDefaults.recommend(ThemePreset.PARCHMENT));
         assertEquals(SurfaceTexture.FINE_PAPER, ThemeTextureDefaults.recommend(ThemePreset.INK));
         assertEquals(SurfaceTexture.STONE, ThemeTextureDefaults.recommend(ThemePreset.VANILLA));
+        assertEquals(SurfaceTexture.STONE, ThemeTextureDefaults.recommend(ThemePreset.CLASSIC_DARK));
         for (ThemePreset preset : ThemePreset.values()) {
-            if (preset != ThemePreset.PARCHMENT && preset != ThemePreset.INK && preset != ThemePreset.VANILLA) {
+            if (preset != ThemePreset.PARCHMENT && preset != ThemePreset.INK
+                    && preset != ThemePreset.VANILLA && preset != ThemePreset.CLASSIC_DARK) {
                 assertEquals(SurfaceTexture.NONE, ThemeTextureDefaults.recommend(preset), preset.id());
             }
         }
@@ -35,10 +37,11 @@ class ProceduralTexturesTest {
         assertEquals(SurfaceTexture.AUTO, SurfaceTexture.byId(null));
         assertEquals(SurfaceTexture.AUTO, SurfaceTexture.byId("bogus"));
         assertEquals(SurfaceTexture.FINE_PAPER, SurfaceTexture.byId(" Fine_Paper "));
-        assertEquals(SurfaceTexture.NONE, ThemeTextureDefaults.resolve(SurfaceTexture.AUTO, ThemePreset.GRAPHITE));
+        assertEquals(SurfaceTexture.NONE, ThemeTextureDefaults.resolve(SurfaceTexture.AUTO, ThemePreset.MIDNIGHT));
         assertEquals(SurfaceTexture.PAPER, ThemeTextureDefaults.resolve(SurfaceTexture.AUTO, ThemePreset.PARCHMENT));
+        assertEquals(SurfaceTexture.STONE, ThemeTextureDefaults.resolve(SurfaceTexture.AUTO, ThemePreset.CLASSIC_DARK));
         // Explicit patterns apply to every theme, including dark ones.
-        assertEquals(SurfaceTexture.STONE, ThemeTextureDefaults.resolve(SurfaceTexture.STONE, ThemePreset.GRAPHITE));
+        assertEquals(SurfaceTexture.STONE, ThemeTextureDefaults.resolve(SurfaceTexture.STONE, ThemePreset.MIDNIGHT));
         assertEquals(SurfaceTexture.PAPER, ThemeTextureDefaults.resolve(SurfaceTexture.PAPER, ThemePreset.OBSIDIAN));
     }
 
@@ -47,7 +50,7 @@ class ProceduralTexturesTest {
         List<SurfaceTexture> extended = List.of(SurfaceTexture.CANVAS, SurfaceTexture.LEATHER,
                 SurfaceTexture.PLASTER, SurfaceTexture.MICRO);
         Palette light = ThemePreset.INK.palette(ACCENT);
-        Palette dark = ThemePreset.GRAPHITE.palette(ACCENT);
+        Palette dark = ThemePreset.MIDNIGHT.palette(ACCENT);
         for (SurfaceTexture surface : extended) {
             assertTrue(surface.textured(), surface.id());
             assertEquals(surface, SurfaceTexture.byId(surface.id()));
@@ -80,7 +83,7 @@ class ProceduralTexturesTest {
 
     @Test
     void darkThemesAcceptExplicitPatternsWithReducedGrain() {
-        Palette p = ThemePreset.GRAPHITE.palette(ACCENT);
+        Palette p = ThemePreset.MIDNIGHT.palette(ACCENT);
         int[] pixels = ProceduralTextures.panel(SurfaceTexture.PAPER, p);
         for (int pixel : pixels) {
             assertEquals(255, Colors.alpha(pixel));

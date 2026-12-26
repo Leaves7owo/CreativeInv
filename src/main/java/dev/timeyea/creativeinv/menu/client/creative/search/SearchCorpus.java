@@ -12,8 +12,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
+import net.minecraftforge.common.CreativeModeTabRegistry;
 import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
@@ -30,6 +32,7 @@ final class SearchCorpus {
    private final String[] names;
    private final Map<String, BitSet> tags = new HashMap<>();
    private final Map<String, BitSet> mods = new HashMap<>();
+   private final Map<String, Set<String>> modKeyCache = new HashMap<>();
    @Nullable
    private final Object nameTree;
    @Nullable
@@ -57,7 +60,7 @@ final class SearchCorpus {
             Pinyin.put(tree, name, i);
          }
 
-         for (String modKey : modKeys(key.getNamespace())) {
+         for (String modKey : this.modKeys(key.getNamespace())) {
             this.mods.computeIfAbsent(modKey, ignored -> new BitSet(this.size)).set(i);
          }
 
@@ -206,26 +209,48 @@ final class SearchCorpus {
       return result;
    }
 
-   private static Set<String> modKeys(String namespace) {
+   private Set<String> modKeys(String namespace) {
+      Set<String> cached = this.modKeyCache.get(namespace);
+      if (cached != null) {
+         return cached;
+      }
+
       Set<String> keys = new LinkedHashSet<>();
       keys.add(namespace.toLowerCase(Locale.ROOT));
       ModList.get().getModContainerById(namespace).ifPresent(container -> {
          String display = container.getModInfo().getDisplayName();
          if (display != null && !display.isEmpty()) {
-            String lower = display.toLowerCase(Locale.ROOT);
-            keys.add(lower);
-            String compact = compact(lower);
-            if (!compact.isEmpty()) {
-               keys.add(compact);
-            }
-
-            String initials = initials(display);
-            if (!initials.isEmpty()) {
-               keys.add(initials);
-            }
+            addModName(keys, display);
          }
       });
-      return keys;
+
+      for (CreativeModeTab tab : CreativeModeTabRegistry.getSortedCreativeModeTabs()) {
+         ResourceLocation id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
+         if (id != null && namespace.equals(id.getNamespace())) {
+            String localized = tab.getDisplayName().getString();
+            if (localized != null && !localized.isEmpty()) {
+               addModName(keys, localized);
+            }
+         }
+      }
+
+      Set<String> result = Set.copyOf(keys);
+      this.modKeyCache.put(namespace, result);
+      return result;
+   }
+
+   private static void addModName(Set<String> keys, String display) {
+      String lower = display.toLowerCase(Locale.ROOT);
+      keys.add(lower);
+      String compact = compact(lower);
+      if (!compact.isEmpty()) {
+         keys.add(compact);
+      }
+
+      String initials = initials(display);
+      if (!initials.isEmpty()) {
+         keys.add(initials);
+      }
    }
 
    /** First letter of every word, like JEI's short mod names ("Just Enough Items" -> "jei"). */

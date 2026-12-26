@@ -7,8 +7,7 @@
 
 - 使用位置：`src/main/resources/assets/creativeinv/textures/gui/icons.png`
   （与 slate-core-forge-1.20.1-1.1.0 中的 `assets/slate/textures/gui/icons.png`
-  文件 SHA-256 完全一致）；界面布局、主题与控件绘制思路参考/改编自 Slate UI；
-  字体文件也与 slate-core 相同（字体另按下文 OFL 1.1 授权）。
+  文件 SHA-256 完全一致）；界面布局、主题与控件绘制思路参考/改编自 Slate UI。
 - 作者：falling_colud
 - 项目地址：https://github.com/falling-colud/Slate
 - 原 jar 内许可证文件：`LICENSE_slate-core`
@@ -70,18 +69,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## 字体
-
-以下字体按 SIL Open Font License 1.1 随模组分发，完整许可证文本位于
-`src/main/resources/assets/creativeinv/font/`，并打入发布 jar：
-
-- **Monocraft** — Copyright (c) 2022 Idrees Hassan
-  (https://github.com/IdreesInc/Monocraft)，许可证文件 `monocraft-ofl.txt`。
-- **Pixelify Sans** — Copyright 2021 The Pixelify Sans Project Authors
-  (https://github.com/eifetx/Pixelify-Sans)，许可证文件 `pixelify-ofl.txt`。
-- **Pixeloid Sans** — Copyright 2020-2022 GGBotNet (https://ggbot.net/fonts/)，
-  保留字体名称 “Pixeloid”，许可证文件 `pixeloidsans-ofl.txt`。
 
 ## 其他
 

@@ -186,8 +186,10 @@ public final class ReskinDraw {
             UiDraw.rect(g, x, y, 18, 18, s.fill(alternate));
          }
          case CARD -> {
-            UiDraw.pixelRound(g, x, y, 18, 18, s.fill(), 3);
-            UiDraw.outline(g, x, y, 18, 18, s.border(), 3);
+            // Borderless 16x16 tile inset into the 18x18 cell: the panel shows through
+            // as a 1px margin (2px between neighbours), with only the four corner pixels
+            // cut for a restrained 1px rounding.
+            UiDraw.pixelRound(g, x + 1, y + 1, 16, 16, s.fill(), 1);
          }
          case BEVEL -> {
             int dark = s.bevelDark();
@@ -199,14 +201,29 @@ public final class ReskinDraw {
             UiDraw.rect(g, x + 17, y, 1, 18, light);
          }
          default -> {
-            UiDraw.pixelRound(g, x, y, 18, 18, s.fill(), 1);
-            UiDraw.outline(g, x, y, 18, 18, s.border(), 1);
-            UiDraw.hline(g, x + 1, y + 1, 16, s.innerShadow());
-            UiDraw.vline(g, x + 1, y + 2, 15, s.innerShadow());
-            UiDraw.hline(g, x + 2, y + 16, 15, s.innerHighlight());
-            UiDraw.vline(g, x + 16, y + 2, 14, s.innerHighlight());
+            // SOLID: one flat fill per well, with only its top/left separator drawn here.
+            // The block's right/bottom edge is closed once by solidBlockEdges so adjacent
+            // wells share a single 1px line instead of stacking two borders.
+            UiDraw.rect(g, x, y, 18, 18, s.fill());
+            UiDraw.hline(g, x, y, 18, s.border());
+            UiDraw.vline(g, x, y, 18, s.border());
          }
       }
+   }
+
+   /**
+    * Closes the right and bottom edge of a contiguous block of SOLID wells. Together with
+    * the per-well top/left lines this produces a uniform 1px separator grid and a 1px outer
+    * frame without doubling adjacent borders.
+    */
+   public static void solidBlockEdges(GuiGraphics g, int x, int y, int w, int h) {
+      Theme t = Theme.current();
+      if (t.gridStyle() != GridStyle.SOLID) {
+         return;
+      }
+      int border = t.slots().border();
+      UiDraw.hline(g, x, y + h, w + 1, border);
+      UiDraw.vline(g, x + w, y, h + 1, border);
    }
 
    public static void containerSlotHighlight(GuiGraphics g, int x, int y, int z) {

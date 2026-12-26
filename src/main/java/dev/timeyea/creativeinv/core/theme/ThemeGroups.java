@@ -6,8 +6,9 @@ import java.util.List;
 /**
  * Pure, UI-independent classification and presentation order of the built-in
  * themes. {@link #ordered()} is the single order source for arrow cycling and
- * the theme picker: Classic Gray first, then the rest of the light group, then
- * the dark group. Light/dark are browsing groups only; the chosen theme remains
+ * the theme picker: Classic Dark first in the dark group; Classic Gray first in
+ * the light group, then the rest of the light group, then the dark group.
+ * Light/dark are browsing groups only; the chosen theme remains
  * the single persisted state.
  */
 public final class ThemeGroups {
@@ -21,11 +22,12 @@ public final class ThemeGroups {
         light.add(ThemePreset.VANILLA);
         List<ThemePreset> dark = new ArrayList<>();
         for (ThemePreset preset : ThemePreset.values()) {
-            if (preset == ThemePreset.VANILLA) {
+            if (preset == ThemePreset.VANILLA || preset == ThemePreset.CLASSIC_DARK) {
                 continue;
             }
             (isLight(preset) ? light : dark).add(preset);
         }
+        dark.add(0, ThemePreset.CLASSIC_DARK);
         LIGHT = List.copyOf(light);
         DARK = List.copyOf(dark);
         List<ThemePreset> ordered = new ArrayList<>(LIGHT);
@@ -50,7 +52,7 @@ public final class ThemeGroups {
         return LIGHT;
     }
 
-    /** Dark themes in built-in order. */
+    /** Dark themes in built-in order; Classic Dark is always first. */
     public static List<ThemePreset> dark() {
         return DARK;
     }

@@ -25,8 +25,6 @@ public class CoreConfig {
     public int radius = 3;
     public boolean smoothCorners = false;
     public double motion = 1.0;
-    public boolean headingFont = true;
-    public String pixelFont = "pixeloid";
     public boolean transitions = true;
     public boolean uiSounds = true;
     public boolean toasts = true;

@@ -12,9 +12,9 @@ import org.jetbrains.annotations.Nullable;
  * supplies the colours (palette / slot layer / chrome), the grid style supplies the
  * well shape. Every value renders the same way on every theme:</p>
  * <ul>
- *    <li>{@link #SOLID} - one flat well colour with a subtle border/bevel;</li>
+ *    <li>{@link #SOLID} - flat wells sharing a uniform 1px separator grid;</li>
  *    <li>{@link #CHECKER} - two well colours alternating by row + column;</li>
- *    <li>{@link #CARD} - rounded card wells with a visible border;</li>
+ *    <li>{@link #CARD} - borderless rounded tiles inset 1px into each cell;</li>
  *    <li>{@link #BEVEL} - classic inset bevel (dark top/left, light bottom/right).</li>
  * </ul>
  */
@@ -74,7 +74,10 @@ public enum GridStyle {
      */
     public static GridStyle fromLegacy(@Nullable String id, @Nullable String themeId) {
         if (id != null && "theme".equalsIgnoreCase(id.trim())) {
-            return ThemePreset.VANILLA.id().equals(ThemePreset.normalize(themeId)) ? BEVEL : SOLID;
+            // Compare the raw legacy id: missing/unknown themes historically fell
+            // back to the dark (solid) look, not the new Classic Gray default.
+            String legacyTheme = themeId == null ? "" : themeId.trim();
+            return ThemePreset.VANILLA.id().equalsIgnoreCase(legacyTheme) ? BEVEL : SOLID;
         }
         return byId(id);
     }

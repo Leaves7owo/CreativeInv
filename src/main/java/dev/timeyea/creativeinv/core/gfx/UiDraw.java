@@ -543,8 +543,8 @@ public final class UiDraw {
       // instead of a brick texture, so the item grid stays calm and readable.
       Theme t = Theme.current();
       Palette p = t.palette();
-      int light = Colors.brighten(p.bg(), 0.45F);
-      int dark = Colors.brighten(p.bg(), -0.35F);
+      int light = t.classicPanelHighlight();
+      int dark = t.classicPanelShadow();
       rect(g, x, y, w, h, p.bg());
       ThemeTextures.panel(g, t, x, y, w, h, 1.0F);
       outline(g, x, y, w, h, p.borderStrong(), 0);
@@ -622,8 +622,9 @@ public final class UiDraw {
              rect(g, x, y, w, h, Colors.scaleAlpha(p.bg(), alpha));
              ThemeTextures.panel(g, t, x, y, w, h, alpha);
              outline(g, x, y, w, h, Colors.scaleAlpha(p.borderStrong(), alpha), 0);
-             hline(g, x + 1, y + 1, w - 2, Colors.scaleAlpha(Colors.brighten(p.bg(), 0.45F), alpha));
-             vline(g, x + 1, y + 1, h - 2, Colors.scaleAlpha(Colors.brighten(p.bg(), 0.45F), alpha));
+              int light = t.classicPanelHighlight();
+              hline(g, x + 1, y + 1, w - 2, Colors.scaleAlpha(light, alpha));
+              vline(g, x + 1, y + 1, h - 2, Colors.scaleAlpha(light, alpha));
          } else {
             int r = t.radius();
             if (t.panelAlpha() < 255) {
@@ -644,23 +645,10 @@ public final class UiDraw {
          Theme t = Theme.current();
          Palette p = t.palette();
          boolean van = t.isVanilla();
-         Component text = caption;
-         String raw = caption.getString();
-         boolean ascii = true;
-         for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c < 32 || c > 126) {
-               ascii = false;
-               break;
-            }
-         }
-         if (ascii) {
-            text = Fonts.heading(caption);
-         }
-         FormattedCharSequence seq = truncate(text, w);
+         FormattedCharSequence seq = truncate(caption, w);
          g.drawString(font(), seq, x, y + 1, Colors.scaleAlpha(van ? -1 : p.textMuted(), alpha), t.textShadow());
          int lx = x + font().width(seq) + 6;
-         hline(g, lx, y + 5, x + w - lx, Colors.scaleAlpha(van ? 1090519039 : p.border(), alpha));
+          hline(g, lx, y + 5, x + w - lx, Colors.scaleAlpha(van ? (t.isClassicDark() ? p.border() : 1090519039) : p.border(), alpha));
       }
    }
 

@@ -7,15 +7,12 @@ import dev.timeyea.creativeinv.core.screen.slot.Style;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Supplier;
-import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.Nullable;
 
 public final class Theme {
-   @Deprecated
-   public static final ResourceLocation HEADING_FONT = PixelFont.DEFAULT.id();
    public static final int PANEL_ALPHA = 156;
    public static final int CHROME_ALPHA = 230;
-   private static volatile Theme dark = new Theme(new CoreConfig(), ThemePreset.GRAPHITE);
+   private static volatile Theme dark = new Theme(new CoreConfig(), ThemePreset.CLASSIC_DARK);
    private static volatile Theme vanilla = new Theme(new CoreConfig(), ThemePreset.VANILLA);
    private static volatile Theme current = dark;
    private static volatile Style globalStyle = Style.MODERN;
@@ -25,6 +22,7 @@ public final class Theme {
    private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
    private static int panelDepth;
    private final Skin skin;
+   private final ThemePreset preset;
    private final Palette palette;
    private final Palette containerPalette;
    private final SlotStyle slots;
@@ -34,9 +32,7 @@ public final class Theme {
    private final int containerRadius;
    private final boolean smoothCorners;
    private final float motion;
-   private final boolean headingFont;
    private final boolean textShadow;
-   private final PixelFont pixelFont;
    private final boolean transitions;
    private final boolean uiSounds;
    private final boolean toasts;
@@ -48,6 +44,7 @@ public final class Theme {
 
    private Theme(CoreConfig cfg, ThemePreset preset) {
       this.skin = preset.skin();
+      this.preset = preset;
       int accent = Colors.fromHex(cfg.accent, Palette.DEFAULT_ACCENT);
       this.palette = preset.palette(accent);
       // Light presets (Porcelain / Ink Paper / Rose / Parchment) keep a light container
@@ -64,9 +61,7 @@ public final class Theme {
       this.radius = this.skin == Skin.VANILLA ? 0 : this.containerRadius;
       this.smoothCorners = cfg.smoothCorners;
       this.motion = (float)Math.max(0.0, Math.min(2.0, cfg.motion));
-      this.headingFont = cfg.headingFont && this.skin != Skin.VANILLA;
       this.textShadow = preset.textShadow();
-      this.pixelFont = PixelFont.parse(cfg.pixelFont);
       this.transitions = cfg.transitions;
       this.uiSounds = cfg.uiSounds;
       this.toasts = cfg.toasts;
@@ -139,6 +134,20 @@ public final class Theme {
 
    public boolean isVanilla() {
       return this.skin == Skin.VANILLA;
+   }
+
+   public boolean isClassicDark() {
+      return this.preset == ThemePreset.CLASSIC_DARK;
+   }
+
+   /** Light edge colour for classic (square, beveled) chrome panels. */
+   public int classicPanelHighlight() {
+      return this.isClassicDark() ? this.palette.border() : Colors.brighten(this.palette.bg(), 0.45F);
+   }
+
+   /** Dark edge colour for classic (square, beveled) chrome panels. */
+   public int classicPanelShadow() {
+      return this.isClassicDark() ? this.palette.borderStrong() : Colors.brighten(this.palette.bg(), -0.35F);
    }
 
    public Palette palette() {
@@ -330,14 +339,6 @@ public final class Theme {
 
    public static boolean onPanel() {
       return panelDepth > 0;
-   }
-
-   public PixelFont pixelFont() {
-      return this.pixelFont;
-   }
-
-   public net.minecraft.network.chat.Style headingStyle() {
-      return this.headingFont ? net.minecraft.network.chat.Style.EMPTY.withFont(this.pixelFont.id()) : net.minecraft.network.chat.Style.EMPTY;
    }
 
    public int ms(int base) {

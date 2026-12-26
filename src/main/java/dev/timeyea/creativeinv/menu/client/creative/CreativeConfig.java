@@ -25,7 +25,7 @@ import net.minecraftforge.fml.loading.FMLPaths;
 /** Tiny client config: the user's creative tab/mod order, theme and screen preferences. */
 public final class CreativeConfig {
     /** Internal theme ids; also the suffixes of the translation keys used by the config screen. */
-    public static final String THEME_GRAPHITE = ThemePreset.GRAPHITE.id();
+    public static final String THEME_CLASSIC_DARK = ThemePreset.CLASSIC_DARK.id();
     public static final String THEME_PORCELAIN = "porcelain";
     public static final String THEME_INK = "ink";
     public static final String THEME_ROSE = "rose";
@@ -115,8 +115,9 @@ public final class CreativeConfig {
             boolean legacyNames = false;
             if (obj.has("theme") && obj.get("theme").isJsonPrimitive()) {
                 String rawTheme = obj.get("theme").getAsString();
-                // "slate" was the old on-disk id of the Graphite theme.
-                legacyNames = "slate".equalsIgnoreCase(rawTheme.trim());
+                // "graphite" (and its older id "slate") migrate to Classic Dark.
+                String legacyTheme = rawTheme.trim().toLowerCase(Locale.ROOT);
+                legacyNames = "slate".equals(legacyTheme) || "graphite".equals(legacyTheme);
                 theme = normalizeTheme(rawTheme);
             }
             boolean legacyGrid = false;
@@ -231,8 +232,8 @@ public final class CreativeConfig {
     public static String normalizeTheme(String id) {
         if (id != null) {
             String lower = id.trim().toLowerCase(Locale.ROOT);
-            if ("slate".equals(lower)) {
-                return THEME_GRAPHITE;
+            if ("slate".equals(lower) || "graphite".equals(lower)) {
+                return THEME_CLASSIC_DARK;
             }
             if (THEMES.contains(lower)) {
                 return lower;

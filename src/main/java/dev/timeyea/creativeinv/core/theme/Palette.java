@@ -38,7 +38,7 @@ public record Palette(
       new Palette.AccentPreset("Lavender", -6584608),
       new Palette.AccentPreset("Orchid", -3115319),
       new Palette.AccentPreset("Rose", -1742454),
-      new Palette.AccentPreset("Graphite", -6642252),
+      new Palette.AccentPreset("Steel", -6642252),
       new Palette.AccentPreset("Bone", -2567484)
    );
 

@@ -47,7 +47,7 @@ class GridStyleTest {
 
     @Test
     void checkerOverrideDerivesASubtleSecondColour() {
-        for (String id : List.of("graphite", "midnight", "obsidian", "jade", "neon", "wine")) {
+        for (String id : List.of("midnight", "obsidian", "jade", "neon", "wine")) {
             ThemePreset preset = ThemePreset.byId(id);
             Palette p = preset.palette(0xFF8A1C1C);
             SlotStyle base = preset.slotStyle(p, Palette.dark(p.accent()));
@@ -87,7 +87,7 @@ class GridStyleTest {
 
     @Test
     void bevelEdgesStayVisibleOnDarkAndLightWells() {
-        for (String id : List.of("graphite", "midnight", "obsidian", "jade", "neon", "wine")) {
+        for (String id : List.of("midnight", "obsidian", "jade", "neon", "wine")) {
             ThemePreset preset = ThemePreset.byId(id);
             Palette p = preset.palette(0xFF8A1C1C);
             SlotStyle s = preset.slotStyle(p, Palette.dark(p.accent())).withGrid(GridStyle.BEVEL);
