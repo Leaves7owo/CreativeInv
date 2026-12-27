@@ -5,118 +5,112 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class ModGroupLayoutTest {
-   private static final List<String> GROUPS = List.of("minecraft", "create", "macaws", "bw");
-   private static final Set<String> SINGLES = Set.of("macaws", "bw");
+   private static final List<String> GROUPS = List.of("minecraft", "create", "custom:macaw", "jei");
 
    @Test
-   void defaultsPutMultiTabModsInPinnedAndSingleTabModsInTrailingBucket() {
-      ModGroupLayout.Layout layout = ModGroupLayout.resolve(GROUPS, SINGLES, null, null, false);
-      assertEquals(List.of("minecraft", "create"), layout.pinned());
-      assertEquals(List.of("macaws", "bw"), layout.bucket());
-   }
+   void resolveKeepsDefaultOrderAndAppliesStoredOrder() {
+      assertEquals(GROUPS, ModGroupLayout.resolve(GROUPS, null).order());
 
-   @Test
-   void storedOrdersApplyInsideEachZoneAndUnknownIdsAreDropped() {
       ModGroupLayout.Layout layout = ModGroupLayout.resolve(
-            GROUPS, SINGLES, List.of("create", "gone"), List.of("bw", "macaws", "gone"), false);
-      assertEquals(List.of("create", "minecraft"), layout.pinned());
-      assertEquals(List.of("bw", "macaws"), layout.bucket());
+            GROUPS, List.of("jei", "gone", "custom:macaw", "jei"));
+      assertEquals(List.of("jei", "custom:macaw", "minecraft", "create"), layout.order());
       assertFalse(layout.known("gone"));
    }
 
    @Test
-   void legacyCombinedOrderSplitsIntoPinnedAndBucket() {
-      ModGroupLayout.Layout layout = ModGroupLayout.resolve(
-            GROUPS, SINGLES, List.of("macaws", "create", "bw", "minecraft"), List.of(), true);
-      assertEquals(List.of("create", "minecraft"), layout.pinned());
-      assertEquals(List.of("macaws", "bw"), layout.bucket());
+   void layoutDropsDuplicates() {
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a", "a", "b", " ", "c", "b"));
+      assertEquals(List.of("a", "b", "c"), layout.order());
+      assertTrue(layout.known("a"));
+      assertFalse(layout.known("missing"));
+      assertFalse(layout.known(null));
    }
 
    @Test
-   void explicitlyPinnedSingleTabModLeavesTheBucket() {
-      ModGroupLayout.Layout layout = ModGroupLayout.resolve(
-            GROUPS, SINGLES, List.of("macaws"), List.of("bw"), false);
-      assertEquals(List.of("macaws", "minecraft", "create"), layout.pinned());
-      assertEquals(List.of("bw"), layout.bucket());
+   void movingToTopAndBottomIgnoresUnknownGroups() {
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a", "b", "c"));
+      assertEquals(List.of("c", "a", "b"), ModGroupLayout.movedToTop(layout, "c").order());
+      assertEquals(List.of("a", "b", "c"), ModGroupLayout.movedToBottom(layout, "c").order());
+      assertEquals(List.of("a", "c", "b"), ModGroupLayout.movedToBottom(layout, "b").order());
+      assertEquals(layout, ModGroupLayout.movedToTop(layout, "missing"));
+      assertEquals(layout, ModGroupLayout.movedToBottom(layout, "missing"));
+      assertEquals(layout, ModGroupLayout.movedToTop(layout, null));
    }
 
    @Test
-   void layoutDropsDuplicatesAndOverlapBetweenZones() {
+   void movedAfterPlacesOneGroupBehindItsTarget() {
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a", "b", "c", "d"));
+      assertEquals(List.of("a", "c", "b", "d"), ModGroupLayout.movedAfter(layout, "c", "a").order());
+      assertEquals(List.of("a", "b", "d", "c"), ModGroupLayout.movedAfter(layout, "c", "d").order());
+      assertEquals(layout, ModGroupLayout.movedAfter(layout, "a", "a"));
+      assertEquals(layout, ModGroupLayout.movedAfter(layout, "a", "missing"));
+      assertEquals(layout, ModGroupLayout.movedAfter(layout, "missing", "b"));
+      assertEquals(layout, ModGroupLayout.movedAfter(layout, "a", null));
+   }
+
+   @Test
+   void movedManyKeepsSelectedGroupsInDisplayOrder() {
       ModGroupLayout.Layout layout = new ModGroupLayout.Layout(
-            List.of("a", "a", "b"), List.of("b", "c", "c"));
-      assertEquals(List.of("a", "b"), layout.pinned());
-      assertEquals(List.of("c"), layout.bucket());
-      assertTrue(layout.inPinned("a"));
-      assertFalse(layout.inBucket("b"));
+            List.of("a", "b", "c", "d", "s", "t"));
+
+      ModGroupLayout.Layout next = ModGroupLayout.movedMany(
+            layout, List.of("d", "b"), "a", true);
+      assertEquals(List.of("a", "b", "d", "c", "s", "t"), next.order());
+
+      ModGroupLayout.Layout front = ModGroupLayout.movedMany(
+            layout, List.of("t", "c", "s"), null, false);
+      assertEquals(List.of("c", "s", "t", "a", "b", "d"), front.order());
+
+      ModGroupLayout.Layout end = ModGroupLayout.movedMany(
+            layout, List.of("a", "s"), null, true);
+      assertEquals(List.of("b", "c", "d", "t", "a", "s"), end.order());
    }
 
    @Test
-   void movingSingleTabModsToTopPinsThemAndToBottomReturnsThemToTheBucket() {
-      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(
-            List.of("minecraft", "create"), List.of("macaws", "bw"));
-      ModGroupLayout.Layout top = ModGroupLayout.movedToTop(layout, "bw", true);
-      assertEquals(List.of("bw", "minecraft", "create"), top.pinned());
-      assertEquals(List.of("macaws"), top.bucket());
-
-      ModGroupLayout.Layout bottom = ModGroupLayout.movedToBottom(layout, "macaws", true);
-      assertEquals(layout.pinned(), bottom.pinned());
-      assertEquals(List.of("bw", "macaws"), bottom.bucket());
+   void movedManyPlacesBlockBeforeOrAfterTarget() {
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a", "b", "c", "d"));
+      assertEquals(List.of("a", "d", "b", "c"),
+            ModGroupLayout.movedMany(layout, List.of("d", "a"), "b", false).order());
+      assertEquals(List.of("b", "a", "c", "d"),
+            ModGroupLayout.movedMany(layout, List.of("a", "c"), "b", true).order());
    }
 
    @Test
-   void multiTabModsMoveOnlyInsideThePinnedZone() {
-      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(
-            List.of("minecraft", "create"), List.of("macaws"));
-      ModGroupLayout.Layout top = ModGroupLayout.movedToTop(layout, "create", false);
-      assertEquals(List.of("create", "minecraft"), top.pinned());
-      assertEquals(List.of("macaws"), top.bucket());
-
-      ModGroupLayout.Layout bottom = ModGroupLayout.movedToBottom(layout, "minecraft", false);
-      assertEquals(List.of("create", "minecraft"), bottom.pinned());
-      assertEquals(List.of("macaws"), bottom.bucket());
-      assertEquals(layout, ModGroupLayout.movedToBottom(layout, "create", false));
+   void movedManyRejectsInvalidTargetsAndNoOps() {
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a", "b", "c"));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of(), "a", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, null, "a", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("missing"), "a", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("a"), "missing", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("a", "b"), "a", false));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("a"), "a", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("a"), "b", false));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("b"), "a", true));
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of("c"), "b", true));
+      assertEquals(List.of("b", "a", "c"), ModGroupLayout.movedMany(layout, List.of("a"), "b", true).order());
+      assertEquals(List.of("b", "c", "a"), ModGroupLayout.movedMany(layout, List.of("a"), "c", true).order());
    }
 
    @Test
-   void insertingAfterPinnedTargetPinsSingleTabMods() {
-      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(
-            List.of("a", "b", "c"), List.of("s", "t"));
-      ModGroupLayout.Layout next = ModGroupLayout.movedAfterPinned(layout, "s", "b");
-      assertEquals(List.of("a", "b", "s", "c"), next.pinned());
-      assertEquals(List.of("t"), next.bucket());
+   void ungroupedBucketAlwaysStaysLastAndCannotBeMoved() {
+      String bucket = ModGroupDef.UNGROUPED_ID;
+      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of(bucket, "a", "b"));
+      assertEquals(List.of("a", "b", bucket), layout.order());
 
-      ModGroupLayout.Layout reordered = ModGroupLayout.movedAfterPinned(layout, "a", "c");
-      assertEquals(List.of("b", "c", "a"), reordered.pinned());
-      assertEquals(layout, ModGroupLayout.movedAfterPinned(layout, "s", "s"));
-      assertEquals(layout, ModGroupLayout.movedAfterPinned(layout, "s", "missing"));
-      assertEquals(layout, ModGroupLayout.movedAfterPinned(layout, "b", "a"));
-   }
+      assertEquals(layout, ModGroupLayout.movedToTop(layout, bucket));
+      assertEquals(layout, ModGroupLayout.movedToBottom(layout, bucket));
+      assertEquals(layout, ModGroupLayout.movedAfter(layout, "a", bucket));
+      assertEquals(List.of("b", "a", bucket), ModGroupLayout.movedToBottom(layout, "a").order());
+      assertEquals(List.of("b", "a", bucket), new ModGroupLayout.Layout(
+            ModGroupLayout.resolve(List.of("a", "b", bucket), List.of(bucket, "b", "a")).order()).order());
 
-   @Test
-   void insertingAfterBucketTargetReturnsPinnedSingleTabModToTheBucket() {
-      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(
-            List.of("a", "s", "p"), List.of("x", "y"));
-      ModGroupLayout.Layout next = ModGroupLayout.movedAfterBucket(layout, "s", "x");
-      assertEquals(List.of("a", "p"), next.pinned());
-      assertEquals(List.of("x", "s", "y"), next.bucket());
-
-      ModGroupLayout.Layout reordered = ModGroupLayout.movedAfterBucket(layout, "x", "y");
-      assertEquals(List.of("a", "s", "p"), reordered.pinned());
-      assertEquals(List.of("y", "x"), reordered.bucket());
-      assertEquals(layout, ModGroupLayout.movedAfterBucket(layout, "x", "x"));
-      assertEquals(layout, ModGroupLayout.movedAfterBucket(layout, "s", "a"));
-   }
-
-   @Test
-   void unknownGroupsNeverChangeTheLayout() {
-      ModGroupLayout.Layout layout = new ModGroupLayout.Layout(List.of("a"), List.of("s"));
-      assertEquals(layout, ModGroupLayout.movedToTop(layout, "missing", false));
-      assertEquals(layout, ModGroupLayout.movedToBottom(layout, "missing", true));
-      assertEquals(layout, ModGroupLayout.movedAfterPinned(layout, "missing", "a"));
-      assertEquals(layout, ModGroupLayout.movedAfterBucket(layout, "missing", "s"));
+      assertEquals(List.of("b", "a", bucket),
+            ModGroupLayout.movedMany(layout, List.of("a", bucket), "b", true).order());
+      assertEquals(List.of("b", "a", bucket),
+            ModGroupLayout.movedMany(layout, List.of("a"), bucket, false).order());
+      assertEquals(layout, ModGroupLayout.movedMany(layout, List.of(bucket), "a", false));
    }
 }

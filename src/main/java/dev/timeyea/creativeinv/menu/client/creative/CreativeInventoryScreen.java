@@ -1,10 +1,13 @@
 package dev.timeyea.creativeinv.menu.client.creative;
 
 import dev.timeyea.creativeinv.core.gfx.Anim;
+import dev.timeyea.creativeinv.core.gfx.DragFeedback;
 import dev.timeyea.creativeinv.core.gfx.Ease;
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
 import dev.timeyea.creativeinv.core.gfx.ItemBatch;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.CreativeAccess;
 import dev.timeyea.creativeinv.core.ModContext;
@@ -144,7 +147,6 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    @Nullable
    private CreativeModeTab pressTab;
    private double pressY;
-   private int pressInRow;
    @Nullable
    private CreativeModeTab dragTab;
    private List<CreativeModeTab> dragFrom = List.of();
@@ -152,8 +154,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private CreativeModeTab dragHome;
    @Nullable
    private CreativeModeTab dragBefore;
-   @Nullable
-   private List<String> dragOrder;
+   private int dragLineY = -1;
    private long dragTurnMs;
    private boolean menuPress;
    @Nullable
@@ -162,8 +163,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private final List<CreativeInventoryScreen.Entry> entries = new ArrayList<>();
    private final Map<String, Component> groupLabels = new HashMap<>();
    private List<CreativeModeTab> listed = List.of();
+   private List<CreativeModeTab> registryTabs = List.of();
+   private List<String> registryTabIds = List.of();
+   private ModGroupResolver.Result groupResult = new ModGroupResolver.Result(List.of(), Map.of(), List.of());
+   private ModCatalog.Model shownModel = new ModCatalog.Model(ModGroupLayout.EMPTY, List.of());
    private ModGroupLayout.Layout shownLayout = ModGroupLayout.EMPTY;
-   private Set<String> singleGroups = Set.of();
    private int sideH;
    private float sideTarget;
    private final Anim side = new Anim(0.0F, 220, Ease.OUT_CUBIC);
@@ -192,11 +196,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private boolean sideCollapsed;
    private ItemStack aimedStack = ItemStack.EMPTY;
    private boolean aimGrid;
-   private boolean sideDragging;
-   private double sideDragStartX;
-   private int sideDragStartW;
-   private int sideDragWidth = -1;
-   private boolean sideDragMoved;
+   private boolean sideScrollDragging;
+   private int sideScrollGrab;
    private final CreativeSettingsPanel settings = new CreativeSettingsPanel(this::applyLayoutChange);
    @Nullable
    private Component extraTip;
@@ -207,7 +208,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    @Override
    public void removed() {
-      this.cancelSideDrag();
+      this.cancelSidebarScrollDrag();
       this.rememberQuery();
       this.settings.close();
       Popups.closeAll();
@@ -263,7 +264,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    protected void init() {
-      this.cancelSideDrag();
+      this.cancelSidebarScrollDrag();
       if (this.minecraft != null && this.minecraft.gameMode != null && this.minecraft.gameMode.hasInfiniteItems()) {
          this.measure();
          super.init();
@@ -331,7 +332,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void measure() {
-      int sidebarWidth = this.sideDragWidth >= 0 ? this.sideDragWidth : CreativeConfig.sidebarWidth();
+      int sidebarWidth = CreativeConfig.sidebarWidth();
       CreativeLayout layout = CreativeLayout.compute(this.width, this.height,
             new CreativeLayout.Settings(CreativeConfig.cellSize(), sidebarWidth, CreativeConfig.sidebarCollapsed(),
                   CreativeConfig.panelSize()));
@@ -371,7 +372,10 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (!shown.equals(this.listed)) {
          this.listed = shown;
          this.entries.clear();
-         Map<String, List<CreativeModeTab>> groups = new LinkedHashMap<>();
+         this.groupLabels.clear();
+         List<CreativeModeTab> registryTabs = new ArrayList<>();
+         List<String> registryIds = new ArrayList<>();
+         Map<String, List<CreativeModeTab>> byNamespace = new LinkedHashMap<>();
          CreativeModeTab inventory = null;
          CreativeModeTab hotbars = null;
 
@@ -385,15 +389,17 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                case SEARCH:
                   break;
                default:
-                  ResourceLocation id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
-                  groups.computeIfAbsent(id == null ? "" : id.getNamespace(), k -> new ArrayList<>()).add(tab);
+                  String tabId = TabOrder.id(tab);
+                  if (tabId == null || tabId.isEmpty()) {
+                     break;
+                  }
+                  registryTabs.add(tab);
+                  registryIds.add(tabId);
+                  byNamespace.computeIfAbsent(ModGroupDef.namespaceOf(tabId), k -> new ArrayList<>()).add(tab);
             }
          }
-
-         this.groupLabels.clear();
-         for (Map.Entry<String, List<CreativeModeTab>> group : groups.entrySet()) {
-            this.groupLabels.put(group.getKey(), groupLabel(group.getKey(), group.getValue()));
-         }
+         this.registryTabs = List.copyOf(registryTabs);
+         this.registryTabIds = List.copyOf(registryIds);
 
          if (inventory != null) {
             this.entries.add(new CreativeInventoryScreen.Entry(inventory, null, null, false));
@@ -403,34 +409,39 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             this.entries.add(new CreativeInventoryScreen.Entry(hotbars, null, null, false));
          }
 
-         // First level: pinned groups followed by the trailing "other mods" bucket. Each mod's
-         // tabs are reordered only inside their own namespace group.
-         Set<String> singles = new HashSet<>();
-         for (Map.Entry<String, List<CreativeModeTab>> group : groups.entrySet()) {
-            if (!"minecraft".equals(group.getKey()) && group.getValue().size() == 1) {
-               singles.add(group.getKey());
-            }
+         Map<String, Component> defaultLabels = new LinkedHashMap<>();
+         Map<String, String> defaultLabelText = new LinkedHashMap<>();
+         for (Map.Entry<String, List<CreativeModeTab>> entry : byNamespace.entrySet()) {
+            Component label = groupLabel(entry.getKey(), entry.getValue());
+            defaultLabels.put(entry.getKey(), label);
+            defaultLabelText.put(entry.getKey(), label.getString());
          }
-         List<String> defaults = new ArrayList<>(groups.keySet());
-         ModGroupLayout.Layout layout = ModGroupLayout.resolve(
-            defaults, singles, CreativeConfig.modOrder(), CreativeConfig.otherModOrder(), CreativeConfig.modOrderLegacy());
-         if (CreativeConfig.modOrderLegacy()) {
-            CreativeConfig.storeModLayout(layout.pinned(), layout.bucket());
+         CreativeGroupsConfig.migrateLegacy(registryIds, defaultLabelText);
+         this.groupResult = ModGroupResolver.resolve(registryIds, CreativeGroupsConfig.defs());
+         for (String warning : this.groupResult.warnings()) {
+            ModContext.LOGGER.warn("CreativeInv group configuration: {}", warning);
          }
-         this.singleGroups = Set.copyOf(singles);
-         this.shownLayout = layout;
-         boolean multiple = layout.pinned().size() + layout.bucket().size() > 1;
-         List<String> tabOrder = this.dragOrder != null ? this.dragOrder : TabOrder.stored();
 
-         for (String namespace : layout.pinned()) {
-            this.appendGroup(namespace, groups, tabOrder, multiple);
-         }
-         if (!layout.bucket().isEmpty()) {
-            this.entries.add(new CreativeInventoryScreen.Entry(
-               null, Component.translatable("creativeinv.menu.creative.other_mods"), null, false));
-            for (String namespace : layout.bucket()) {
-               this.appendGroup(namespace, groups, tabOrder, multiple);
+         for (ModGroupResolver.Group spec : this.groupResult.groups()) {
+            Component label;
+            if (ModGroupDef.UNGROUPED_ID.equals(spec.id())) {
+               label = Component.translatable("creativeinv.modmanage.ungrouped");
+            } else if (spec.custom()) {
+               label = Component.literal(ModGroupLabels.fallbackName(spec.id().substring(ModGroupDef.CUSTOM_PREFIX.length()),
+                     ForgeCompat.modName(spec.id())));
+            } else {
+               label = defaultLabels.getOrDefault(spec.id(),
+                     Component.literal(ModGroupLabels.fallbackName(spec.id(), ForgeCompat.modName(spec.id()))));
             }
+            this.groupLabels.put(spec.id(), label);
+         }
+
+         ModGroupLayout.Layout layout = ModGroupLayout.resolve(this.groupResult.ids(), CreativeConfig.modOrder());
+         this.shownLayout = layout;
+         ModCatalog.Model model = ModCatalog.build(layout, registryTabs, this.groupLabels, TabOrder.stored(), this.groupResult);
+         this.shownModel = model;
+         for (ModCatalog.Group group : model.groups()) {
+            this.appendCatalogGroup(group);
          }
 
          this.sideH = 0;
@@ -441,26 +452,28 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private void appendGroup(String namespace, Map<String, List<CreativeModeTab>> groups, List<String> tabOrder, boolean multiple) {
-      List<CreativeModeTab> source = groups.get(namespace);
-      if (source == null) {
+   private void appendCatalogGroup(ModCatalog.Group group) {
+      List<ModCatalog.Tab> members = group.tabs();
+      if (members.isEmpty() && !group.custom()) {
          return;
       }
-      List<CreativeModeTab> members = TabOrder.apply(source, tabOrder);
-      if (members.isEmpty()) {
+      if (group.ungrouped()) {
+         // The trailing bucket gathers single-tab mods. Its rows use the tab's own localized title
+         // just like moved tabs and custom groups do; the mod display name can stay untranslated.
+         this.entries.add(new CreativeInventoryScreen.Entry(null, group.label(), group.id(), false));
+         for (ModCatalog.Tab member : members) {
+            this.entries.add(new CreativeInventoryScreen.Entry(member.tab(), member.label(), group.id(), true));
+         }
          return;
       }
-      boolean game = "minecraft".equals(namespace);
-      if (!game && members.size() == 1) {
-         // A single-tab mod is its own one-row first-level item: tab icon + localized tab title.
-         this.entries.add(new CreativeInventoryScreen.Entry(members.get(0), modName(namespace), namespace, true));
+      if (!group.custom() && members.size() == 1) {
+         // A single-tab namespace group is one row: tab icon + localized tab title.
+         this.entries.add(new CreativeInventoryScreen.Entry(members.get(0).tab(), group.label(), group.id(), true));
          return;
       }
-      if (multiple || !game) {
-         this.entries.add(new CreativeInventoryScreen.Entry(null, modName(namespace), namespace, false));
-      }
-      for (CreativeModeTab tab : members) {
-         this.entries.add(new CreativeInventoryScreen.Entry(tab, null, namespace, false));
+      this.entries.add(new CreativeInventoryScreen.Entry(null, group.label(), group.id(), false));
+      for (ModCatalog.Tab member : members) {
+         this.entries.add(new CreativeInventoryScreen.Entry(member.tab(), null, group.id(), false));
       }
    }
 
@@ -511,9 +524,13 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    private Component modName(String namespace) {
       Component label = this.groupLabels.get(namespace);
-      return label != null
-         ? label
-         : Component.literal(ModGroupLabels.fallbackName(namespace, ForgeCompat.modName(namespace)));
+      if (label != null) {
+         return label;
+      }
+      if (namespace != null && namespace.startsWith(ModGroupDef.CUSTOM_PREFIX)) {
+         return Component.literal(namespace.substring(ModGroupDef.CUSTOM_PREFIX.length()));
+      }
+      return Component.literal(ModGroupLabels.fallbackName(namespace, ForgeCompat.modName(namespace)));
    }
 
    private static Component groupLabel(String namespace, List<CreativeModeTab> members) {
@@ -528,7 +545,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void reveal() {
-      int viewH = this.imageHeight - 7 - 7 - CreativeLayout.FOOT_H;
+      int viewH = this.sidebarViewHeight();
       CreativeModeTab tab = current();
       int y = 0;
 
@@ -550,7 +567,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void toggleSidebar() {
-      this.cancelSideDrag();
+      this.cancelSidebarScrollDrag();
       CreativeConfig.storeSidebarCollapsed(!CreativeConfig.sidebarCollapsed());
       this.applyLayoutChange();
    }
@@ -566,62 +583,80 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private int sidebarViewHeight() {
-      return this.imageHeight - 7 - 7 - CreativeLayout.FOOT_H;
+      return SidebarFooterGeometry.listHeight(this.imageHeight);
    }
 
-   /** True inside the gutter between the sidebar rows and the item grid (relative to leftPos/topPos). */
-   private boolean sidebarGripAt(int x, int y) {
-      if (this.sideCollapsed) {
+   private boolean sidebarScrollbarVisible() {
+      return ScrollbarGeometry.overflows(this.sidebarViewHeight(), this.sideH);
+   }
+
+   /** The scrollbar sits on the sidebar/divider boundary, centred on the divider line. */
+   private int sidebarScrollCenterX() {
+      return SIDE_X + this.sideW + 4;
+   }
+
+   private int sidebarScrollTrackTop() {
+      return TOP;
+   }
+
+   private int sidebarScrollTrackSize() {
+      return this.sidebarViewHeight();
+   }
+
+   private boolean sidebarScrollbarAt(int x, int y) {
+      if (!this.sidebarScrollbarVisible()) {
          return false;
       }
-      return x >= 6 + this.sideW && x < this.gridX - 1
-            && y >= 7 && y < 7 + this.sidebarViewHeight();
+      return ScrollbarGeometry.hitTrack(x, y, this.sidebarScrollCenterX(), this.sidebarScrollTrackTop(),
+            this.sidebarScrollTrackSize(), ScrollbarPainter.HIT_HALF_WIDTH);
    }
 
-   private void beginSidebarDrag(double mouseX) {
+   private ScrollbarGeometry.Thumb sidebarScrollThumb() {
+      int viewH = this.sidebarViewHeight();
+      int max = ScrollbarGeometry.maxScroll(viewH, this.sideH);
+      int scroll = Mth.clamp(Math.round(this.side.get()), 0, max);
+      return ScrollbarGeometry.thumbInTrack(this.sidebarScrollTrackTop(), this.sidebarScrollTrackSize(),
+            viewH, this.sideH, scroll, ScrollbarPainter.MIN_THUMB);
+   }
+
+   private void beginSidebarScrollDrag(int relativeY) {
+      if (!this.sidebarScrollbarVisible()) {
+         return;
+      }
       this.pressed = false;
       this.grabbed = false;
-      this.sideDragging = true;
-      this.sideDragStartX = mouseX;
-      this.sideDragStartW = this.sideW;
-      this.sideDragWidth = this.sideW;
-      this.sideDragMoved = false;
-   }
-
-   private void updateSidebarDrag(double mouseX) {
-      int delta = (int)Math.round(mouseX - this.sideDragStartX);
-      this.sideDragMoved |= delta != 0;
-      this.sideDragWidth = CreativeLayout.clampExplicitSidebarWidth(this.sideDragStartW + delta);
-      this.applySidebarDragLayout();
-   }
-
-   private void finishSidebarDrag() {
-      int width = this.sideDragWidth;
-      boolean moved = this.sideDragMoved && width >= 0;
-      this.sideDragging = false;
-      this.sideDragWidth = -1;
-      this.sideDragMoved = false;
-      if (moved) {
-         CreativeConfig.storeSidebarWidth(width);
+      this.putBack();
+      ScrollbarGeometry.Thumb thumb = this.sidebarScrollThumb();
+      if (relativeY >= thumb.y() && relativeY < thumb.y() + thumb.size()) {
+         this.sideScrollGrab = relativeY - thumb.y();
+      } else {
+         this.sideScrollGrab = thumb.size() / 2;
       }
-      this.applyLayoutChange();
+      this.sideScrollDragging = true;
+      this.updateSidebarScrollDrag(relativeY);
    }
 
-   private void cancelSideDrag() {
-      this.sideDragging = false;
-      this.sideDragWidth = -1;
-      this.sideDragMoved = false;
+   private void updateSidebarScrollDrag(int relativeY) {
+      int viewH = this.sidebarViewHeight();
+      if (!ScrollbarGeometry.overflows(viewH, this.sideH)) {
+         this.sideScrollDragging = false;
+         return;
+      }
+      int scroll = ScrollbarGeometry.scrollForPointerInTrack(
+            this.sidebarScrollTrackTop(), this.sidebarScrollTrackSize(), viewH, this.sideH,
+            ScrollbarPainter.MIN_THUMB, relativeY, this.sideScrollGrab);
+      int max = ScrollbarGeometry.maxScroll(viewH, this.sideH);
+      this.sideTarget = Mth.clamp((float)scroll, 0.0F, (float)max);
+      this.side.snap(this.sideTarget);
    }
 
-   private void applySidebarDragLayout() {
-      this.measure();
-      // Keep the left edge steady during the drag so the divider tracks the pointer 1:1;
-      // applyLayoutChange() re-centres the panel once the drag ends.
-      this.leftPos = Math.max(0, Math.min(this.leftPos, this.width - this.imageWidth));
-      this.placeSlots();
-      this.placeBox();
-      this.reveal();
-      this.sync(this.pointerX(), this.pointerY());
+   private void finishSidebarScrollDrag() {
+      this.sideScrollDragging = false;
+   }
+
+   private void cancelSidebarScrollDrag() {
+      this.sideScrollDragging = false;
+      this.sideScrollGrab = 0;
    }
 
    /** Width shown by the settings slider, even while the sidebar is collapsed. */
@@ -652,7 +687,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void openSettings() {
-      this.cancelSideDrag();
+      this.cancelSidebarScrollDrag();
       this.pressed = false;
       this.menuPress = false;
       this.armed = false;
@@ -663,9 +698,146 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.settings.open();
    }
 
+   private void openModManage(@Nullable String initialGroup) {
+      this.cancelSidebarScrollDrag();
+      this.pressed = false;
+      this.menuPress = false;
+      this.armed = false;
+      if (this.box != null) {
+         this.box.setFocused(false);
+      }
+      Popups.open(new ModManagePanel(
+            Component.translatable("creativeinv.modmanage.title"),
+            new ModManagePanel.Host() {
+               @Override
+               public ModCatalog.Model model() {
+                  return CreativeInventoryScreen.this.modModel();
+               }
+
+               @Override
+               public void moveGroups(ModGroupLayout.Layout layout) {
+                  CreativeInventoryScreen.this.applyModLayout(layout);
+               }
+
+               @Override
+               public void moveTabs(List<String> tabIds, String targetGroupId, @Nullable String targetTabId, boolean after) {
+                  CreativeInventoryScreen.this.applyPanelMoveTabs(tabIds, targetGroupId, targetTabId, after);
+               }
+
+               @Override
+               public boolean canResetAllTabOrder() {
+                  return CreativeInventoryScreen.this.canResetAllTabOrder();
+               }
+
+               public boolean resetAllTabOrder() {
+                  return CreativeInventoryScreen.this.resetAllTabOrder();
+               }
+
+               public boolean canResetGroupTabOrder(String groupId) {
+                  return CreativeInventoryScreen.this.canResetGroupTabOrder(groupId);
+               }
+
+               public boolean resetGroupTabOrder(String groupId) {
+                  return CreativeInventoryScreen.this.resetGroupTabOrder(groupId);
+               }
+
+               public boolean canResetGroupOrder() {
+                  return CreativeInventoryScreen.this.canResetGroupOrder();
+               }
+
+               public boolean resetGroupOrder() {
+                  return CreativeInventoryScreen.this.resetGroupOrder();
+               }
+
+               @Override
+               public void groupsChanged() {
+                  CreativeInventoryScreen.this.relist();
+                  CreativeInventoryScreen.this.reveal();
+               }
+            },
+            initialGroup));
+   }
+
+   private ModCatalog.Model modModel() {
+      return ModCatalog.build(
+            this.shownLayout, this.registryTabs, this.groupLabels, TabOrder.stored(), this.groupResult);
+   }
+
+   private List<String> groupTabIds(String groupId) {
+      ModCatalog.Group group = this.shownModel.group(groupId);
+      if (group == null) {
+         return List.of();
+      }
+      List<String> ids = new ArrayList<>();
+      for (ModCatalog.Tab tab : group.tabs()) {
+         if (tab.id() != null) {
+            ids.add(tab.id());
+         }
+      }
+      return ids;
+   }
+
+   private boolean canResetAllTabOrder() {
+      return CreativeGroupsConfig.canResetAllTabOrder(this.registryTabIds);
+   }
+
+   private boolean resetAllTabOrder() {
+      if (!CreativeGroupsConfig.resetAllTabOrder(this.registryTabIds)) {
+         return false;
+      }
+      this.relist();
+      this.reveal();
+      return true;
+   }
+
+   private boolean canResetGroupTabOrder(String groupId) {
+      return CreativeGroupsConfig.canResetGroupTabOrder(groupId, this.groupTabIds(groupId), this.registryTabIds);
+   }
+
+   private boolean resetGroupTabOrder(String groupId) {
+      if (!CreativeGroupsConfig.resetGroupTabOrder(groupId, this.groupTabIds(groupId), this.registryTabIds)) {
+         return false;
+      }
+      this.relist();
+      this.reveal();
+      return true;
+   }
+
+   private boolean canResetGroupOrder() {
+      List<String> ids = this.groupResult.ids();
+      return !ModGroupLayout.resolve(ids, List.of()).equals(ModGroupLayout.resolve(ids, CreativeConfig.modOrder()));
+   }
+
+   private boolean resetGroupOrder() {
+      if (!this.canResetGroupOrder()) {
+         return false;
+      }
+      CreativeGroupsConfig.resetModOrder();
+      this.relist();
+      this.reveal();
+      return true;
+   }
+
+   private void applyPanelMoveTabs(List<String> tabIds, String targetGroupId, @Nullable String targetTabId, boolean after) {
+      ModCatalog.Group target = this.shownModel.group(targetGroupId);
+      if (target == null || tabIds == null || tabIds.isEmpty()) {
+         return;
+      }
+      List<String> existing = new ArrayList<>();
+      for (ModCatalog.Tab tab : target.tabs()) {
+         if (tab.id() != null) {
+            existing.add(tab.id());
+         }
+      }
+      CreativeGroupsConfig.moveTabs(tabIds, targetGroupId, targetTabId, after, existing);
+      this.relist();
+      this.reveal();
+   }
+
    private boolean settingsRowAt(int x, int y) {
-      int sy = this.imageHeight - 7 - CreativeLayout.FOOT_H;
-      return x >= 6 && x < 6 + this.sideW && y >= sy && y < sy + CreativeLayout.FOOT_H;
+      SidebarFooterGeometry.Footer footer = SidebarFooterGeometry.footer(this.imageHeight);
+      return x >= CreativeLayout.SIDE_X && x < CreativeLayout.SIDE_X + this.sideW
+            && footer.containsY(y);
    }
 
    public void containerTick() {
@@ -677,7 +849,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    public void resize(Minecraft minecraft, int width, int height) {
-      this.cancelSideDrag();
+      this.cancelSidebarScrollDrag();
       super.resize(minecraft, width, height);
       this.reapplyFilter();
       this.sync(this.pointerX(), this.pointerY());
@@ -1120,8 +1292,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             return true;
          }
 
-         if (this.sidebarGripAt(x, y)) {
-            this.beginSidebarDrag(mouseX);
+         if (this.sidebarScrollbarAt(x, y)) {
+            this.beginSidebarScrollDrag(y);
             return true;
          }
 
@@ -1134,11 +1306,13 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          if (this.pressTab != null) {
             this.pressed = true;
             this.pressY = mouseY;
-            this.pressInRow = y - this.rowTop(this.pressTab);
             return true;
          }
 
-         if (x >= this.barX - 2 && x < this.barX + 6 && y >= 29 && y < this.gridBottom && this.maxScroll() > 0) {
+         if (this.maxScroll() > 0 && ScrollbarGeometry.hitTrack(
+            x, y, this.barX + ScrollbarPainter.THUMB_WIDTH / 2, 29,
+            this.rows * this.cell, ScrollbarPainter.HIT_HALF_WIDTH
+         )) {
             this.grabbed = true;
             this.dragTo(y);
             this.pressed = true;
@@ -1165,8 +1339,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    public boolean mouseReleased(double mouseX, double mouseY, int button) {
-      if (this.sideDragging) {
-         this.finishSidebarDrag();
+      if (this.sideScrollDragging) {
+         this.finishSidebarScrollDrag();
          return true;
       }
 
@@ -1242,8 +1416,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
       }
 
-      if (this.sideDragging) {
-         this.updateSidebarDrag(mouseX);
+      if (this.sideScrollDragging) {
+         this.updateSidebarScrollDrag(Mth.floor(mouseY) - this.topPos);
          return true;
       }
 
@@ -1272,7 +1446,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
       for (CreativeInventoryScreen.Entry e : this.entries) {
          CreativeModeTab other = e.tab();
-         if (other != null && TabOrder.movable(other) && group != null && group.equals(e.group())) {
+         if (other != null && TabOrder.movable(other) && group != null && group.equals(groupOf(other))) {
             if (passed && home == null) {
                home = other;
             }
@@ -1285,46 +1459,74 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.dragTab = tab;
       this.dragFrom = from;
       this.dragHome = this.dragBefore = home;
-      this.dragOrder = null;
+      this.dragLineY = -1;
       this.dragTurnMs = Util.getMillis();
    }
 
+   private boolean explicitGroup(@Nullable String group) {
+      ModGroupResolver.Group spec = this.groupResult.group(group);
+      return spec != null && (spec.custom() || spec.explicit());
+   }
+
    private void carry(CreativeModeTab carried, double mouseX, double mouseY) {
-      CreativeModeTab before = this.dragHome;
       String group = groupOf(carried);
-      if (this.atList(mouseX)) {
+      String carriedId = TabOrder.id(carried);
+      this.dragBefore = this.dragHome;
+      this.dragLineY = -1;
+      if (this.atList(mouseX) && group != null && !carriedId.isEmpty()) {
          int y = Mth.floor(mouseY) - this.topPos - 7 + Math.round(this.side.get());
-         before = null;
-         int ry = 0;
-
+         List<ModSidebarDrag.Row> rows = new ArrayList<>(this.entries.size());
          for (CreativeInventoryScreen.Entry e : this.entries) {
-            int h = e.height();
             CreativeModeTab tab = e.tab();
-            if (tab != null && tab != carried && TabOrder.movable(tab) && group != null && group.equals(e.group()) && y < ry + h / 2) {
-               before = tab;
-               break;
-            }
-
-            ry += h;
+            rows.add(new ModSidebarDrag.Row(e.group(), tab == null ? null : TabOrder.id(tab), e.height()));
          }
-      }
-
-      if (before != this.dragBefore) {
-         this.dragBefore = before;
-         this.dragOrder = before == this.dragHome ? null : TabOrder.moved(this.dragFrom, carried, before);
-         this.relist();
+         List<String> groupOrder = new ArrayList<>(this.dragFrom.size());
+         for (CreativeModeTab other : this.dragFrom) {
+            groupOrder.add(TabOrder.id(other));
+         }
+         ModSidebarDrag.Drop target = ModSidebarDrag.locate(rows, group, carriedId, groupOrder, y);
+         if (target.changed()) {
+            this.dragLineY = target.contentLineY();
+            if (target.beforeTabId() != null) {
+               for (CreativeModeTab other : this.dragFrom) {
+                  if (target.beforeTabId().equals(TabOrder.id(other))) {
+                     this.dragBefore = other;
+                     break;
+                  }
+               }
+            } else {
+               this.dragBefore = null;
+            }
+         }
       }
    }
 
    private boolean drop(CreativeModeTab carried, double mouseX, double mouseY) {
       this.carry(carried, mouseX, mouseY);
-      List<String> order = this.dragOrder;
-      if (order == null) {
+      if (this.dragLineY < 0) {
          return false;
       }
-
-      this.dragOrder = null;
+      String group = groupOf(carried);
+      if (group != null && this.explicitGroup(group)) {
+         String tabId = TabOrder.id(carried);
+         String beforeId = this.dragBefore == null ? null : TabOrder.id(this.dragBefore);
+         List<ModGroupDef> beforeDefs = CreativeGroupsConfig.defs();
+         if (tabId != null) {
+            CreativeGroupsConfig.moveTabs(
+                  List.of(tabId), group, beforeId, beforeId == null, this.groupTabIds(group));
+         }
+         if (tabId != null && !beforeDefs.equals(CreativeGroupsConfig.defs())) {
+            this.relist();
+            this.reveal();
+            UiSounds.tick();
+            return true;
+         }
+         return false;
+      }
+      List<String> order = TabOrder.moved(this.dragFrom, carried, this.dragBefore);
       TabOrder.store(order);
+      this.relist();
+      this.reveal();
       UiSounds.tick();
       return true;
    }
@@ -1338,10 +1540,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.pressTab = null;
       this.dragTab = null;
       this.dragFrom = List.of();
-      if (this.dragOrder != null) {
-         this.dragOrder = null;
-         this.relist();
-      }
+      this.dragBefore = null;
+      this.dragLineY = -1;
    }
 
    private void orderMenu(double mouseX, double mouseY) {
@@ -1352,120 +1552,57 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
 
       List<Item> items = new ArrayList<>();
+      items.add(Item.of(Component.translatable("creativeinv.modmanage.open"), Icon.MODS, () -> this.openModManage(null)));
+      items.add(Item.sep());
       items.add(Item.disabled(Component.translatable("creativeinv.menu.creative.order.hint"), Icon.MOVE));
       items.add(Item.sep());
-      items.add(this.resetItem());
+      items.add(this.resetAllTabOrderItem());
       ContextMenu.open(mouseX, mouseY, items);
    }
 
    private void groupOrderMenu(String group, double mouseX, double mouseY) {
-      ModGroupLayout.Layout layout = this.shownLayout;
-      if (!layout.known(group)) {
+      if (!this.shownLayout.known(group)) {
          return;
       }
-      boolean single = this.singleGroups.contains(group);
-      ModGroupLayout.Layout top = ModGroupLayout.movedToTop(layout, group, single);
-      ModGroupLayout.Layout bottom = ModGroupLayout.movedToBottom(layout, group, single);
 
       List<Item> items = new ArrayList<>();
-      items.add(Item.disabled(modName(group), Icon.MOVE));
+      items.add(Item.disabled(GroupHeaderStyle.display(this.groupDisplayName(group)), Icon.MOVE));
       items.add(Item.sep());
-      items.add(!top.equals(layout)
-         ? Item.of(Component.translatable("creativeinv.menu.creative.order.mod.top"), Icon.ARROW_UP,
-               () -> this.applyModLayout(top))
-         : Item.disabled(Component.translatable("creativeinv.menu.creative.order.mod.top"), Icon.ARROW_UP));
-      items.add(!bottom.equals(layout)
-         ? Item.of(Component.translatable("creativeinv.menu.creative.order.mod.bottom"), Icon.ARROW_DOWN,
-               () -> this.applyModLayout(bottom))
-         : Item.disabled(Component.translatable("creativeinv.menu.creative.order.mod.bottom"), Icon.ARROW_DOWN));
-      boolean canInsert = this.hasInsertTarget(layout, group, single);
-      items.add(canInsert
-         ? Item.of(Component.translatable("creativeinv.menu.creative.order.mod.insert"), Icon.CHEVRON_RIGHT,
-               () -> this.openInsertPicker(group))
-         : Item.disabled(Component.translatable("creativeinv.menu.creative.order.mod.insert"), Icon.CHEVRON_RIGHT));
+      items.add(Item.of(Component.translatable("creativeinv.modmanage.open_group"), Icon.MODS, () -> this.openModManage(group)));
       items.add(Item.sep());
-      items.add(this.resetItem());
+      items.add(this.resetGroupTabOrderItem(group));
       ContextMenu.open(mouseX, mouseY, items);
    }
 
-   private boolean hasInsertTarget(ModGroupLayout.Layout layout, String group, boolean single) {
-      for (String target : layout.pinned()) {
-         if (!ModGroupLayout.movedAfterPinned(layout, group, target).equals(layout)) {
-            return true;
-         }
-      }
-      if (single) {
-         for (String target : layout.bucket()) {
-            if (!ModGroupLayout.movedAfterBucket(layout, group, target).equals(layout)) {
-               return true;
-            }
-         }
-      }
-      return false;
-   }
-
-   private void openInsertPicker(String group) {
-      ModGroupLayout.Layout layout = this.shownLayout;
-      boolean single = this.singleGroups.contains(group);
-      List<ModOrderPicker.Option> pinned = new ArrayList<>();
-      for (String target : layout.pinned()) {
-         if (!ModGroupLayout.movedAfterPinned(layout, group, target).equals(layout)) {
-            pinned.add(new ModOrderPicker.Option(target, modName(target), true));
-         }
-      }
-      List<ModOrderPicker.Option> bucket = new ArrayList<>();
-      if (single) {
-         for (String target : layout.bucket()) {
-            if (!ModGroupLayout.movedAfterBucket(layout, group, target).equals(layout)) {
-               bucket.add(new ModOrderPicker.Option(target, modName(target), false));
-            }
-         }
-      }
-      List<ModOrderPicker.Section> sections = new ArrayList<>();
-      if (!pinned.isEmpty()) {
-         sections.add(new ModOrderPicker.Section(
-            Component.translatable("creativeinv.menu.creative.order.pick.pinned"), pinned));
-      }
-      if (!bucket.isEmpty()) {
-         sections.add(new ModOrderPicker.Section(
-            Component.translatable("creativeinv.menu.creative.other_mods"), bucket));
-      }
-      if (sections.isEmpty()) {
-         return;
-      }
-      Popups.open(new ModOrderPicker(
-         Component.translatable("creativeinv.menu.creative.order.pick.title"),
-         sections,
-         option -> {
-            ModGroupLayout.Layout current = this.shownLayout;
-            ModGroupLayout.Layout next = option.pinned()
-               ? ModGroupLayout.movedAfterPinned(current, group, option.group())
-               : ModGroupLayout.movedAfterBucket(current, group, option.group());
-            this.applyModLayout(next);
-         }));
-   }
+    private Component groupDisplayName(String groupId) {
+       ModCatalog.Group group = this.shownModel.group(groupId);
+       return group != null ? group.label() : this.modName(groupId);
+    }
 
    private void applyModLayout(ModGroupLayout.Layout layout) {
-      CreativeConfig.storeModLayout(layout.pinned(), layout.bucket());
+      CreativeGroupsConfig.storeModOrder(layout.order());
       this.relist();
       this.reveal();
    }
 
-   private Item resetItem() {
-      boolean custom = TabOrder.custom()
-         || !CreativeConfig.modOrder().isEmpty()
-         || !CreativeConfig.otherModOrder().isEmpty()
-         || CreativeConfig.modOrderLegacy();
-      return custom
-         ? Item.of(Component.translatable("creativeinv.menu.creative.order.mod.reset"), Icon.REFRESH, this::resetOrder)
-         : Item.disabled(Component.translatable("creativeinv.menu.creative.order.mod.reset"), Icon.REFRESH);
+   private Item resetAllTabOrderItem() {
+      Component label = Component.translatable("creativeinv.menu.creative.order.tab.reset_all");
+      return this.canResetAllTabOrder()
+         ? Item.of(label, Icon.REFRESH, () -> {
+            this.resetAllTabOrder();
+            UiSounds.tick();
+         })
+         : Item.disabled(label, Icon.REFRESH);
    }
 
-   private void resetOrder() {
-      TabOrder.reset();
-      CreativeConfig.resetModOrder();
-      this.relist();
-      this.reveal();
+   private Item resetGroupTabOrderItem(String groupId) {
+      Component label = Component.translatable("creativeinv.menu.creative.order.tab.reset_group");
+      return this.canResetGroupTabOrder(groupId)
+         ? Item.of(label, Icon.REFRESH, () -> {
+            this.resetGroupTabOrder(groupId);
+            UiSounds.tick();
+         })
+         : Item.disabled(label, Icon.REFRESH);
    }
 
    /** True when the tab can be dragged: it must be movable and share its group with another tab. */
@@ -1479,7 +1616,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
       for (CreativeInventoryScreen.Entry e : this.entries) {
          CreativeModeTab other = e.tab();
-         if (other != null && other != tab && TabOrder.movable(other) && group.equals(e.group())) {
+         if (other != null && other != tab && TabOrder.movable(other) && group.equals(groupOf(other))) {
             return true;
          }
       }
@@ -1487,12 +1624,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    @Nullable
-   private static String groupOf(CreativeModeTab tab) {
-      if (tab.getType() != Type.CATEGORY) {
-         return null;
-      }
-      ResourceLocation id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
-      return id == null ? null : id.getNamespace();
+   private String groupOf(CreativeModeTab tab) {
+      String tabId = TabOrder.id(tab);
+      return tabId == null ? null : this.groupResult.ownerByTabId().get(tabId);
    }
 
    @Nullable
@@ -1527,7 +1661,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
       int x = Mth.floor(mouseX) - this.leftPos;
       int y = Mth.floor(mouseY) - this.topPos;
-      if (x >= 0 && x < this.gridX - 6 && y >= 0 && y < this.imageHeight) {
+      int sidebarListTop = SidebarFooterGeometry.LIST_TOP;
+      int sidebarListBottom = sidebarListTop + this.sidebarViewHeight();
+      if (x >= 0 && x < this.gridX - 6 && y >= sidebarListTop && y < sidebarListBottom) {
          this.sideTarget -= (float)scrollY * 20.0F * 2.0F;
          return true;
       }
@@ -1546,8 +1682,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private int thumbH(int max) {
-      int track = this.rows * this.cell;
-      return Math.max(12, track * this.rows / (this.rows + max));
+      return ScrollbarGeometry.thumbSizeInTrack(
+         this.rows * this.cell, this.rows, this.rows + max, ScrollbarPainter.MIN_THUMB
+      );
    }
 
    private void dragTo(int y) {
@@ -1710,7 +1847,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private boolean inSidebar(int x, int y) {
-      return x >= 6 && x < 6 + this.sideW && y >= 7 && y < this.imageHeight - 7 - CreativeLayout.FOOT_H;
+      return x >= CreativeLayout.SIDE_X && x < CreativeLayout.SIDE_X + this.sideW
+            && y >= SidebarFooterGeometry.LIST_TOP
+            && y < SidebarFooterGeometry.LIST_TOP + this.sidebarViewHeight();
    }
 
    private int rowTop(CreativeModeTab tab) {
@@ -1838,7 +1977,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (tab.getType() == Type.INVENTORY) {
          this.inventory(g, look, mouseX, mouseY);
       } else {
-         this.grid(g, look);
+         this.grid(g, mouseX, mouseY);
       }
 
       this.dock(g, look, tab, mouseX, mouseY);
@@ -1860,12 +1999,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       int x = this.leftPos + 6;
       int top = this.topPos + 7;
       int viewH = this.sidebarViewHeight();
-      boolean gripHover = this.sidebarGripAt(mouseX - this.leftPos, mouseY - this.topPos);
-      if (gripHover || this.sideDragging) {
-         UiDraw.rect(g, x + this.sideW + 3, top, 3, viewH, p.accent());
-      } else {
-         UiDraw.vline(g, x + this.sideW + 4, top, viewH, look.rule());
-      }
+      UiDraw.vline(g, x + this.sideW + 4, top, viewH, look.rule());
+      boolean scrollHover = this.sideScrollDragging
+            || this.sidebarScrollbarAt(mouseX - this.leftPos, mouseY - this.topPos);
       CreativeModeTab held = this.dragTab;
       if (held != null) {
          boolean there = false;
@@ -1896,13 +2032,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.sideTarget = Mth.clamp(this.sideTarget, 0.0F, max);
       this.side.set(this.sideTarget);
       int offset = Math.round(this.side.get());
-      boolean over = held == null && mouseX >= x && mouseX < x + this.sideW && mouseY >= top && mouseY < top + viewH;
+      int rowRight = x + this.sideW;
+      boolean over = held == null && mouseX >= x && mouseX < rowRight && mouseY >= top && mouseY < top + viewH;
       CreativeModeTab back = open.getType() == Type.SEARCH ? fallback() : null;
       this.tip = null;
       this.extraTip = null;
-      if (gripHover && held == null) {
-         this.extraTip = Component.translatable("creativeinv.sidebar.resize");
-      }
       UiDraw.scissor(g, x, top, this.sideW, viewH);
       int chosen = -1;
       int at = 0;
@@ -1916,6 +2050,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          at += e.height();
       }
 
+      int selectedRowTop = Integer.MIN_VALUE;
       if (chosen >= 0) {
          if (this.marked) {
             this.mark.set(chosen);
@@ -1924,6 +2059,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          }
 
          int my = top - offset + Math.round(this.mark.get());
+         selectedRowTop = my;
          if (open != held) {
             if (look.vanilla()) {
                g.fill(x, my, x + this.sideW, my + 20, p.surfaceActive());
@@ -1937,6 +2073,14 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
       this.marked = chosen >= 0;
       int ry = top - offset;
+      String firstGroupId = null;
+
+      for (CreativeInventoryScreen.Entry e : this.entries) {
+         if (e.group() != null) {
+            firstGroupId = e.group();
+            break;
+         }
+      }
 
       for (CreativeInventoryScreen.Entry e : this.entries) {
          int h = e.height();
@@ -1946,20 +2090,38 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                if (e.caption() != null) {
                   if (this.sideCollapsed) {
                      UiDraw.rect(g, x + 4, ry + 6, this.sideW - 8, 1, look.rule());
-                  } else {
-                     g.drawString(this.font, UiDraw.truncate(e.caption(), this.sideW - 8), x + 4, ry + 4, look.dim(), look.shadow());
-                  }
-               }
-            } else if (tab == held) {
-               if (look.vanilla()) {
-                  g.fill(x, ry, x + this.sideW, ry + 20, p.surfaceHover());
-               } else {
-                  UiDraw.pixelRound(g, x, ry, this.sideW, 20, Colors.withAlpha(p.surfaceHover(), 128), t.radius());
+                   } else {
+                      int captionRoom = this.sideW - 8;
+                      int captionX = x + 4;
+                      int captionY = ry + 4;
+                      int captionRight = x + this.sideW - 4;
+                      Component caption = GroupHeaderStyle.display(e.caption());
+                      int captionWidth = this.font.width(caption);
+                      boolean captionFits = GroupHeaderLayout.fits(captionWidth, captionRoom);
+                      g.drawString(this.font,
+                            captionFits ? caption.getVisualOrderText() : UiDraw.truncate(caption, captionRoom),
+                            captionX, captionY, look.muted(), look.shadow());
+                      boolean firstGroup = e.group() != null && e.group().equals(firstGroupId);
+                      if (GroupHeaderLayout.shouldDrawRule(firstGroup, captionFits, captionX, captionWidth, captionRight)) {
+                         UiDraw.hline(g, GroupHeaderLayout.ruleStart(captionX, captionWidth),
+                               GroupHeaderLayout.ruleY(ry),
+                               GroupHeaderLayout.ruleLength(captionX, captionWidth, captionRight), look.rule());
+                      }
+                   }
                }
             } else {
                boolean sel = tab == open;
-               boolean hov = over && mouseY >= ry && mouseY < ry + 20;
-               if (!sel && (hov || tab == back)) {
+               boolean source = tab == held;
+               boolean hov = !source && over && mouseY >= ry && mouseY < ry + 20;
+               if (source) {
+                  int fill = DragFeedback.sourceFill(p);
+                  if (look.vanilla()) {
+                     g.fill(x, ry, x + this.sideW, ry + 20, fill);
+                  } else {
+                     UiDraw.pixelRound(g, x, ry, this.sideW, 20, fill, t.radius());
+                  }
+                  DragFeedback.drawSource(g, t, p, x, ry, this.sideW, 20);
+               } else if (!sel && (hov || tab == back)) {
                   if (look.vanilla()) {
                      g.fill(x, ry, x + this.sideW, ry + 20, tab == back ? p.surfaceActive() : p.surfaceHover());
                   } else {
@@ -1974,9 +2136,14 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                   }
                } else {
                   Component label = e.modRow() && e.caption() != null ? e.caption() : name(tab);
-                  int room = this.sideW - 23 - 4;
+                  int room = this.sideW - 27;
                   g.drawString(
-                      this.font, UiDraw.truncate(label, room), x + 23, UiDraw.textY(ry, 20), !sel && !hov ? look.muted() : look.text(), look.shadow()
+                      this.font,
+                      UiDraw.truncate(label, room),
+                      x + 23,
+                      UiDraw.textY(ry, 20),
+                      source ? p.accentInk() : !sel && !hov ? look.muted() : look.text(),
+                      look.shadow()
                   );
                   if (hov) {
                      Component page = name(tab);
@@ -1991,6 +2158,13 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          ry += h;
       }
 
+      if (held != null && this.dragLineY >= 0) {
+         int lineY = top - offset + this.dragLineY;
+         if (lineY >= top && lineY <= top + viewH) {
+            int lineRoom = this.sideW - 4;
+            DragFeedback.drawInsertionLine(g, x + 2, lineY, lineRoom, p);
+         }
+      }
       UiDraw.unscissor(g);
       if (max > 0 && !look.vanilla()) {
          int ground = t.panel(p.bg());
@@ -2005,64 +2179,52 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
 
       if (max > 0) {
-         int thumb = Math.max(12, viewH * viewH / this.sideH);
-         int ty = top + Math.round((viewH - thumb) * ((float)offset / max));
-         UiDraw.rect(g, x + this.sideW + 1, ty, 2, thumb, p.borderStrong());
+         ScrollbarGeometry.Thumb thumb = this.sidebarScrollThumb();
+         ScrollbarPainter.drawDivider(g, p, this.leftPos + this.sidebarScrollCenterX(),
+               this.topPos + thumb.y(), thumb.size(), scrollHover, this.sideScrollDragging);
       }
 
-      int sy = this.topPos + this.imageHeight - 7 - CreativeLayout.FOOT_H;
+      SidebarFooterGeometry.Footer footer = SidebarFooterGeometry.footer(this.imageHeight);
+      int sidebarFooterTop = this.topPos + footer.top();
+      int sidebarFooterBottom = this.topPos + footer.bottom();
+      int sidebarFooterSeparator = this.topPos + footer.separatorY();
+      boolean selectionOnSeparator = selectedRowTop != Integer.MIN_VALUE && open != held
+            && SidebarFooterGeometry.separatorTouchesRow(selectedRowTop, 20, this.topPos, footer);
       if (offset >= max) {
-         UiDraw.hline(g, x, sy - 1, this.sideW, look.rule());
+         if (!selectionOnSeparator) {
+            UiDraw.hline(g, x, sidebarFooterSeparator, this.sideW, look.rule());
+         } else if (look.vanilla()) {
+            // The vanilla selection frame's bottom edge is borderStrong; restore it here
+            // instead of overwriting it with the regular separator color.
+            UiDraw.hline(g, x, sidebarFooterSeparator, this.sideW, p.borderStrong());
+         }
+         // Modern themes draw the selected row as a pixel-rounded surfaceActive pill.
+         // Keeping that pixel row untouched makes the pill's own bottom edge the separator.
       }
-      boolean settingsHover = mouseX >= x && mouseX < x + this.sideW && mouseY >= sy && mouseY < sy + CreativeLayout.FOOT_H;
+      boolean settingsHover = mouseX >= x && mouseX < x + this.sideW
+            && mouseY >= sidebarFooterTop && mouseY < sidebarFooterBottom;
       if (settingsHover) {
          if (look.vanilla()) {
-            g.fill(x, sy, x + this.sideW, sy + CreativeLayout.FOOT_H, p.surfaceHover());
+            g.fill(x, sidebarFooterTop, x + this.sideW, sidebarFooterBottom, p.surfaceHover());
          } else {
-            UiDraw.pixelRound(g, x, sy, this.sideW, CreativeLayout.FOOT_H, p.surfaceHover(), t.radius());
+            UiDraw.pixelRound(g, x, sidebarFooterTop, this.sideW, footer.height(), p.surfaceHover(), t.radius());
          }
       }
 
       // Keep the original 12 px gear but center it in the 16 px icon column and the 20 px row,
       // matching the page-tab icons (x + 4 + 8, rowTop + 2 + 8).
-      Icons.draw(g, Icon.SETTINGS, x + 6, sy + 4, 12, settingsHover ? look.text() : look.muted());
+      Icons.draw(g, Icon.SETTINGS, x + 6, sidebarFooterTop + 4, 12, settingsHover ? look.text() : look.muted());
       if (this.sideCollapsed) {
          if (settingsHover) {
             this.extraTip = Component.translatable("creativeinv.sidebar.settings");
          }
       } else {
+         int settingsRoom = this.sideW - 27;
          g.drawString(this.font,
-               UiDraw.truncate(Component.translatable("creativeinv.sidebar.settings"), this.sideW - 23 - 4),
-               x + 23, UiDraw.textY(sy, CreativeLayout.FOOT_H), settingsHover ? look.text() : look.muted(), look.shadow());
+               UiDraw.truncate(Component.translatable("creativeinv.sidebar.settings"), settingsRoom),
+               x + 23, UiDraw.textY(sidebarFooterTop, footer.height()), settingsHover ? look.text() : look.muted(), look.shadow());
       }
 
-      if (held != null) {
-         this.carriedRow(g, look, held, held == open, x, Mth.clamp(mouseY - this.pressInRow, top, top + viewH - 20));
-      }
-   }
-
-   private void carriedRow(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab, boolean open, int x, int y) {
-      Theme t = Theme.current();
-      Palette p = t.palette();
-      g.pose().pushPose();
-      g.pose().translate(0.0F, 0.0F, 350.0F);
-      if (look.vanilla()) {
-         g.fill(x, y, x + this.sideW, y + 20, p.surfaceActive());
-         UiDraw.outline(g, x, y, this.sideW, 20, p.borderStrong(), 0);
-      } else {
-         UiDraw.pixelRound(g, x, y + 2, this.sideW, 20, p.shadow(), t.radius());
-         UiDraw.pixelRound(g, x, y, this.sideW, 20, p.surfaceActive(), t.radius());
-         UiDraw.outline(g, x, y, this.sideW, 20, p.borderStrong(), t.radius());
-         if (open) {
-            UiDraw.rect(g, x, y + 3, 2, 14, p.accent());
-         }
-      }
-
-      g.renderItem(tab.getIconItem(), x + 4, y + 2);
-      if (!this.sideCollapsed) {
-         g.drawString(this.font, UiDraw.truncate(name(tab), this.sideW - 23 - 4), x + 23, UiDraw.textY(y, 20), look.text(), look.shadow());
-      }
-      g.pose().popPose();
    }
 
    private void header(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab, int mouseX, int mouseY, float partialTick) {
@@ -2231,7 +2393,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private void grid(GuiGraphics g, CreativeInventoryScreen.Look look) {
+    private void grid(GuiGraphics g, int mouseX, int mouseY) {
       int across = this.gridCols();
       int gx = this.leftPos + this.gridLeft();
       int gy = this.topPos + 29;
@@ -2290,14 +2452,12 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          int track = this.rows * cell;
          int thumb = this.thumbH(max);
          int ty = gy + Math.round((track - thumb) * ((float)this.scrollRow / max));
-         Palette p = Theme.current().palette();
-         if (look.vanilla()) {
-            g.fill(bx, gy, bx + 4, gy + track, Colors.withAlpha(p.borderStrong(), 60));
-            g.fill(bx, ty, bx + 4, ty + thumb, this.grabbed ? p.text() : p.borderStrong());
-         } else {
-            UiDraw.pixelRound(g, bx, gy, 4, track, Colors.withAlpha(p.surface(), 128), 1);
-            UiDraw.pixelRound(g, bx, ty, 4, thumb, this.grabbed ? p.textDim() : p.borderStrong(), 1);
-         }
+         boolean hovered = this.grabbed || ScrollbarGeometry.hitTrack(
+            mouseX, mouseY, bx + ScrollbarPainter.THUMB_WIDTH / 2, gy,
+            track, ScrollbarPainter.HIT_HALF_WIDTH
+         );
+         Theme theme = Theme.current();
+         ScrollbarPainter.draw(g, theme, theme.palette(), bx + 2, ty, thumb, hovered, this.grabbed);
       }
    }
 

@@ -191,6 +191,16 @@ public final class UiDraw {
       plate(g, x, y, w, h, fill, border, shadow, alpha, true);
    }
 
+   /**
+    * Draws the active theme's surface texture inside an already painted panel.
+    * The inset used by {@link ThemeTextures#panel} keeps borders and rounded
+    * corners owned by the panel chrome.
+    */
+   public static void panelTexture(GuiGraphics g, int x, int y, int w, int h, float alpha) {
+      Theme t = Theme.current();
+      ThemeTextures.panel(g, t, x, y, w, h, alpha * (t.panelAlpha() / 255.0F));
+   }
+
    private static void plate(GuiGraphics g, int x, int y, int w, int h, int fill, int border, float shadow, float alpha, boolean floating) {
       if (!(alpha <= 0.004F) && w > 0 && h > 0) {
          Theme t = Theme.current();

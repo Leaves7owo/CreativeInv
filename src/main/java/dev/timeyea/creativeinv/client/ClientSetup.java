@@ -1,6 +1,7 @@
 package dev.timeyea.creativeinv.client;
 
 import dev.timeyea.creativeinv.menu.client.creative.CreativeConfig;
+import dev.timeyea.creativeinv.menu.client.creative.CreativeGroupsConfig;
 import net.minecraftforge.client.ConfigScreenHandler;
 import net.minecraftforge.fml.ModLoadingContext;
 
@@ -11,6 +12,7 @@ public final class ClientSetup {
 
     public static void init() {
         CreativeConfig.load();
+        CreativeGroupsConfig.load();
         CreativeConfig.applyTheme();
         ModLoadingContext.get().registerExtensionPoint(
                 ConfigScreenHandler.ConfigScreenFactory.class,

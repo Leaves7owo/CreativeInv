@@ -2,7 +2,6 @@ package dev.timeyea.creativeinv.core.theme;
 
 import dev.timeyea.creativeinv.core.ModContext;
 import dev.timeyea.creativeinv.core.config.CoreConfig;
-import dev.timeyea.creativeinv.core.screen.slot.Layout;
 import dev.timeyea.creativeinv.core.screen.slot.Style;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -188,11 +187,6 @@ public final class Theme {
    /** Typography layer: whether UI text carries the drop shadow (all built-in presets: yes). */
    public boolean textShadow() {
       return this.textShadow;
-   }
-
-   @Deprecated
-   public static boolean customLayout() {
-      return ModContext.config().layout() != Layout.VANILLA;
    }
 
    public float motion() {

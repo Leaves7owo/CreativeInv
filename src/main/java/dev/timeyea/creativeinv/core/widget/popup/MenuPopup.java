@@ -4,6 +4,8 @@ import dev.timeyea.creativeinv.core.gfx.Anim;
 import dev.timeyea.creativeinv.core.gfx.Ease;
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.theme.Colors;
 import dev.timeyea.creativeinv.core.theme.Palette;
@@ -220,10 +222,12 @@ public class MenuPopup implements Popup {
 
          UiDraw.unscissor(g);
          if (this.scrollable()) {
-            int max = this.contentHeight() - this.h;
-            int barH = Math.max(8, this.h * this.h / this.contentHeight());
-            int barY = yy0 + 2 + (int)((this.h - 4 - barH) * ((float)this.scroll / Math.max(1, max)));
-            UiDraw.rect(g, this.x + this.w - 3, barY, 2, barH, Colors.withAlpha(t.isVanilla() ? 8421504 : p.borderStrong(), a));
+            int trackTop = yy0 + ScrollbarPainter.TRACK_INSET;
+            int trackSize = Math.max(0, this.h - ScrollbarPainter.TRACK_INSET * 2);
+            ScrollbarGeometry.Thumb thumb = ScrollbarGeometry.thumbInTrack(trackTop, trackSize, this.h,
+                  this.contentHeight(), this.scroll, ScrollbarPainter.MIN_THUMB);
+            ScrollbarPainter.draw(g, t, p, this.x + this.w - 4, thumb.y(), thumb.size(), false, false,
+                  a / 255.0F);
          }
       }
    }

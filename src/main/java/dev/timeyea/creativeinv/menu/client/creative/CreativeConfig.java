@@ -63,9 +63,6 @@ public final class CreativeConfig {
     private static final Path LEGACY_FILE = FMLPaths.CONFIGDIR.get().resolve("slate-creative-client.json");
     private static List<String> tabOrder = List.of();
     private static List<String> modOrder = List.of();
-    private static List<String> otherModOrder = List.of();
-    /** True while the loaded config still uses the pre-0.13 single combined mod order. */
-    private static boolean legacyModOrder = false;
     private static String theme = THEME_VANILLA;
     private static String gridStyle = GRID_BEVEL;
     private static String surfaceTexture = SURFACE_AUTO;
@@ -84,7 +81,7 @@ public final class CreativeConfig {
             return;
         }
         try {
-            legacyModOrder = false;
+            boolean migrated = false;
             JsonObject obj = JsonParser.parseString(Files.readString(source, StandardCharsets.UTF_8)).getAsJsonObject();
             if (obj.has("creativeTabOrder") && obj.get("creativeTabOrder").isJsonArray()) {
                 List<String> order = new ArrayList<>();
@@ -101,8 +98,8 @@ public final class CreativeConfig {
                     }
                 }
                 modOrder = ModOrder.normalize(order);
-                legacyModOrder = !obj.has("otherModOrder");
             }
+            List<String> legacyOther = List.of();
             if (obj.has("otherModOrder") && obj.get("otherModOrder").isJsonArray()) {
                 List<String> order = new ArrayList<>();
                 for (var element : obj.getAsJsonArray("otherModOrder")) {
@@ -110,7 +107,13 @@ public final class CreativeConfig {
                         order.add(element.getAsString());
                     }
                 }
-                otherModOrder = ModOrder.normalize(order);
+                legacyOther = ModOrder.normalize(order);
+                // The old two-zone sidebar was pinned groups followed by the other-mods bucket.
+                // Both become one flat group order.
+                List<String> merged = new ArrayList<>(modOrder);
+                merged.addAll(legacyOther);
+                modOrder = ModOrder.normalize(merged);
+                migrated = true;
             }
             boolean legacyNames = false;
             if (obj.has("theme") && obj.get("theme").isJsonPrimitive()) {
@@ -146,15 +149,13 @@ public final class CreativeConfig {
                 legacyNames |= "slate".equalsIgnoreCase(rawScreen.trim());
                 screenMode = normalizeScreenMode(rawScreen);
             }
-            if (legacyGrid || legacyNames || !FILE.equals(source)) {
+            if (legacyGrid || legacyNames || migrated || !FILE.equals(source)) {
                 save();
             }
         } catch (Exception e) {
             ModContext.LOGGER.warn("Could not read {}: {}", source, e.toString());
             tabOrder = List.of();
             modOrder = List.of();
-            otherModOrder = List.of();
-            legacyModOrder = false;
             theme = THEME_VANILLA;
             gridStyle = GRID_BEVEL;
             surfaceTexture = SURFACE_AUTO;
@@ -179,43 +180,31 @@ public final class CreativeConfig {
         store(List.of());
     }
 
-    /** Stored first-level mod group order; namespaces that are not listed follow in default order. */
+    /** Stored flat group order; groups that are not listed follow in default order. */
     public static List<String> modOrder() {
         return modOrder;
     }
 
-    /** Stored trailing "other mods" bucket order for single-tab mods. */
-    public static List<String> otherModOrder() {
-        return otherModOrder;
-    }
-
-    /** True when the on-disk config predates the two-zone layout and still needs splitting. */
-    public static boolean modOrderLegacy() {
-        return legacyModOrder;
-    }
-
     public static void storeModOrder(List<String> order) {
-        storeModLayout(order, otherModOrder);
+        List<String> next = ModOrder.normalize(order);
+        if (!next.equals(modOrder)) {
+            modOrder = next;
+            save();
+        }
     }
 
-    /** Stores both first-level zones atomically and clears the legacy flag. */
-    public static void storeModLayout(List<String> pinned, List<String> bucket) {
-        List<String> nextPinned = ModOrder.normalize(pinned);
-        List<String> nextBucket = new ArrayList<>(ModOrder.normalize(bucket));
-        nextBucket.removeAll(nextPinned);
-        if (!nextPinned.equals(modOrder) || !nextBucket.equals(otherModOrder) || legacyModOrder) {
-            modOrder = nextPinned;
-            otherModOrder = List.copyOf(nextBucket);
-            legacyModOrder = false;
+    /** Rewrites stored group ids after a config migration; unknown ids are dropped on resolve. */
+    public static void remapModOrder(List<String> order) {
+        List<String> next = ModOrder.normalize(order);
+        if (!next.equals(modOrder)) {
+            modOrder = next;
             save();
         }
     }
 
     public static void resetModOrder() {
-        if (!modOrder.isEmpty() || !otherModOrder.isEmpty() || legacyModOrder) {
+        if (!modOrder.isEmpty()) {
             modOrder = List.of();
-            otherModOrder = List.of();
-            legacyModOrder = false;
             save();
         }
     }
@@ -401,9 +390,6 @@ public final class CreativeConfig {
             JsonArray mods = new JsonArray();
             modOrder.forEach(mods::add);
             obj.add("modOrder", mods);
-            JsonArray otherMods = new JsonArray();
-            otherModOrder.forEach(otherMods::add);
-            obj.add("otherModOrder", otherMods);
             obj.addProperty("sidebarCollapsed", sidebarCollapsed);
             obj.addProperty("sidebarWidth", sidebarWidth);
             obj.addProperty("cellSize", cellSize);

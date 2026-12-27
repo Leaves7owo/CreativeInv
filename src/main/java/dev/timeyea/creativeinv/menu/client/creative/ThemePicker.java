@@ -2,6 +2,8 @@ package dev.timeyea.creativeinv.menu.client.creative;
 
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
+import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.theme.Palette;
 import dev.timeyea.creativeinv.core.theme.Skin;
@@ -219,11 +221,12 @@ public final class ThemePicker implements Popup {
         if (active.isVanilla()) {
             g.fill(this.x, this.y, this.x + this.w, this.y + this.h, chrome.bg());
             UiDraw.outline(g, this.x, this.y, this.w, this.h, chrome.borderStrong(), 0);
-        } else {
+         } else {
             UiDraw.popupPlate(g, this.x, this.y, this.w, this.h, chrome.surface(), chrome.borderStrong(), 0.6F, 1.000F);
-        }
+         }
+         UiDraw.panelTexture(g, this.x, this.y, this.w, this.h, 1.0F);
 
-        g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.title"), this.w - 20),
+         g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.title"), this.w - 20),
                 this.x + LIST_PAD, this.y + 8, chrome.text(), active.textShadow());
         UiDraw.hline(g, this.x + 8, this.y + 22, this.w - 16, chrome.border());
 
@@ -249,9 +252,11 @@ public final class ThemePicker implements Popup {
         int max = this.maxScroll();
         if (max > 0) {
             int viewH = this.viewHeight();
-            int barH = Math.max(8, viewH * viewH / Math.max(1, this.contentHeight));
-            int barY = this.listTop + Math.round((viewH - barH) * ((float)this.scroll / max));
-            UiDraw.rect(g, this.x + this.w - 7, barY, 2, barH, chrome.borderStrong());
+            int trackTop = this.listTop + ScrollbarPainter.TRACK_INSET;
+            int trackSize = Math.max(0, viewH - ScrollbarPainter.TRACK_INSET * 2);
+            ScrollbarGeometry.Thumb thumb = ScrollbarGeometry.thumbInTrack(trackTop, trackSize, viewH,
+                    this.contentHeight, this.scroll, ScrollbarPainter.MIN_THUMB);
+            ScrollbarPainter.draw(g, active, chrome, this.x + this.w - 4, thumb.y(), thumb.size(), false, false);
         }
 
         g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.hint"), this.w - 20),

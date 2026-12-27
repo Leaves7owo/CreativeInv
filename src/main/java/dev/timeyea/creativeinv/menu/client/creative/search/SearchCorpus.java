@@ -1,5 +1,6 @@
 package dev.timeyea.creativeinv.menu.client.creative.search;
 
+import dev.timeyea.creativeinv.menu.client.creative.CreativeGroupsConfig;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -231,6 +232,12 @@ final class SearchCorpus {
             if (localized != null && !localized.isEmpty()) {
                addModName(keys, localized);
             }
+         }
+      }
+
+      for (String alias : CreativeGroupsConfig.namesFor(namespace)) {
+         if (alias != null && !alias.isEmpty()) {
+            addModName(keys, alias);
          }
       }
 

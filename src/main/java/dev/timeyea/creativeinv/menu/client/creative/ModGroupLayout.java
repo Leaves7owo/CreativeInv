@@ -1,163 +1,135 @@
 package dev.timeyea.creativeinv.menu.client.creative;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Pure two-zone layout for the creative sidebar's first level.
- *
- * <p>The pinned zone ({@code pinned}) contains every multi-tab mod plus single-tab mods the user
- * explicitly moved there. The trailing "other mods" bucket ({@code bucket}) holds single-tab mods
- * by default. Keeping the zones explicit means rendering, menu actions and config migration all
- * share one deterministic model instead of inferring ownership from positions.</p>
+ * Pure flat ordering for creative tab groups. Group order is a single list; there are no zones or
+ * single-tab restrictions. The ungrouped bucket is reserved and always stays at the end.
+ * Config migration happens in {@link CreativeConfig}.
  */
 public final class ModGroupLayout {
-   public static final Layout EMPTY = new Layout(List.of(), List.of());
+   public static final Layout EMPTY = new Layout(List.of());
 
    private ModGroupLayout() {
    }
 
-   public record Layout(List<String> pinned, List<String> bucket) {
+   public record Layout(List<String> order) {
       public Layout {
-         List<String> fixed = ModOrder.normalize(pinned);
-         List<String> rest = new ArrayList<>(ModOrder.normalize(bucket));
-         rest.removeAll(fixed);
-         pinned = fixed;
-         bucket = List.copyOf(rest);
-      }
-
-      public boolean inPinned(@Nullable String group) {
-         return group != null && this.pinned.contains(group);
-      }
-
-      public boolean inBucket(@Nullable String group) {
-         return group != null && this.bucket.contains(group);
+         order = fixLast(ModOrder.normalize(order));
       }
 
       public boolean known(@Nullable String group) {
-         return this.inPinned(group) || this.inBucket(group);
+         return group != null && this.order.contains(group);
       }
+   }
+
+   private static List<String> fixLast(List<String> order) {
+      if (!order.contains(ModGroupDef.UNGROUPED_ID)) {
+         return order;
+      }
+      List<String> out = new ArrayList<>(order.size());
+      for (String id : order) {
+         if (!ModGroupDef.UNGROUPED_ID.equals(id)) {
+            out.add(id);
+         }
+      }
+      out.add(ModGroupDef.UNGROUPED_ID);
+      return List.copyOf(out);
+   }
+
+   private static boolean reserved(@Nullable String id) {
+      return ModGroupDef.UNGROUPED_ID.equals(id);
+   }
+
+   /** Applies the stored order to the current default group order. */
+   public static Layout resolve(List<String> groups, @Nullable List<String> stored) {
+      return new Layout(ModOrder.apply(ModOrder.normalize(groups), stored));
+   }
+
+   public static Layout movedToTop(Layout layout, @Nullable String moved) {
+      if (layout == null || moved == null || !layout.known(moved)) {
+         return layout;
+      }
+      if (reserved(moved)) {
+         return layout;
+      }
+      List<String> order = new ArrayList<>(layout.order());
+      order.remove(moved);
+      order.add(0, moved);
+      return new Layout(order);
+   }
+
+   public static Layout movedToBottom(Layout layout, @Nullable String moved) {
+      if (layout == null || moved == null || !layout.known(moved)) {
+         return layout;
+      }
+      if (reserved(moved)) {
+         return layout;
+      }
+      List<String> order = new ArrayList<>(layout.order());
+      order.remove(moved);
+      order.add(moved);
+      return new Layout(order);
+   }
+
+   public static Layout movedAfter(Layout layout, @Nullable String moved, @Nullable String target) {
+      if (layout == null || moved == null || target == null || moved.equals(target)
+            || !layout.known(moved) || !layout.known(target)) {
+         return layout;
+      }
+      if (reserved(moved) || reserved(target)) {
+         return layout;
+      }
+      return new Layout(ModOrder.movedAfter(layout.order(), moved, target));
    }
 
    /**
-    * Resolves the layout from the currently registered groups.
-    *
-    * @param groups       first-level groups in their default registry order
-    * @param singleGroups namespaces that currently expose exactly one tab (never {@code minecraft})
-    * @param storedPinned stored pinned order, also the legacy combined order in old configs
-    * @param storedBucket stored bucket order
-    * @param legacy       true when the config only carries the pre-0.13 combined {@code modOrder}
+    * Moves a batch of groups as one contiguous block, keeping their current relative order.
+    * {@code target == null} means the start (or the end when {@code after} is true). Invalid
+    * targets and no-op moves return the original layout unchanged.
     */
-   public static Layout resolve(
-         List<String> groups,
-         Set<String> singleGroups,
-         @Nullable List<String> storedPinned,
-         @Nullable List<String> storedBucket,
-         boolean legacy) {
-      List<String> defaults = ModOrder.normalize(groups);
-      Set<String> singles = singleGroups == null ? Set.of() : singleGroups;
-      List<String> pinnedSeed = ModOrder.normalize(storedPinned);
-      List<String> bucketSeed = ModOrder.normalize(storedBucket);
-      if (legacy) {
-         // Old configs stored every namespace in one flat list. Keep multi-tab mods pinned in
-         // their old relative order and move single-tab mods into the bucket in their old order.
-         List<String> legacyPinned = new ArrayList<>();
-         List<String> legacyBucket = new ArrayList<>();
-         for (String id : pinnedSeed) {
-            if (singles.contains(id)) {
-               legacyBucket.add(id);
-            } else {
-               legacyPinned.add(id);
-            }
-         }
-         List<String> pinnedDefaults = new ArrayList<>();
-         List<String> bucketDefaults = new ArrayList<>();
-         for (String id : defaults) {
-            (singles.contains(id) ? bucketDefaults : pinnedDefaults).add(id);
-         }
-         return new Layout(ModOrder.apply(pinnedDefaults, legacyPinned), ModOrder.apply(bucketDefaults, legacyBucket));
-      }
-
-      List<String> pinnedDefaults = new ArrayList<>();
-      for (String id : defaults) {
-         if (!singles.contains(id) || pinnedSeed.contains(id)) {
-            pinnedDefaults.add(id);
-         }
-      }
-      List<String> pinned = ModOrder.apply(pinnedDefaults, pinnedSeed);
-      List<String> bucketDefaults = new ArrayList<>();
-      for (String id : defaults) {
-         if (singles.contains(id) && !pinned.contains(id)) {
-            bucketDefaults.add(id);
-         }
-      }
-      List<String> bucket = ModOrder.apply(bucketDefaults, bucketSeed);
-      return new Layout(pinned, bucket);
-   }
-
-   /** Moves the group to the front of the pinned zone (single-tab mods thereby leave the bucket). */
-   public static Layout movedToTop(Layout layout, String moved, boolean single) {
-      if (moved == null || !layout.known(moved)) {
+   public static Layout movedMany(
+         Layout layout,
+         @Nullable List<String> selected,
+         @Nullable String target,
+         boolean after) {
+      if (layout == null || selected == null || selected.isEmpty()) {
          return layout;
       }
-      List<String> pinned = new ArrayList<>(layout.pinned());
-      List<String> bucket = new ArrayList<>(layout.bucket());
-      pinned.remove(moved);
-      bucket.remove(moved);
-      pinned.add(0, moved);
-      return new Layout(pinned, bucket);
-   }
-
-   /** Multi-tab mods move to the pinned end; single-tab mods always end up at the bucket end. */
-   public static Layout movedToBottom(Layout layout, String moved, boolean single) {
-      if (moved == null || !layout.known(moved)) {
+      Set<String> chosen = new LinkedHashSet<>(ModOrder.normalize(selected));
+      chosen.remove(ModGroupDef.UNGROUPED_ID);
+      List<String> moving = new ArrayList<>();
+      for (String id : layout.order()) {
+         if (chosen.contains(id)) {
+            moving.add(id);
+         }
+      }
+      if (moving.isEmpty()) {
          return layout;
       }
-      List<String> pinned = new ArrayList<>(layout.pinned());
-      List<String> bucket = new ArrayList<>(layout.bucket());
-      pinned.remove(moved);
-      bucket.remove(moved);
-      if (single) {
-         bucket.add(moved);
+      List<String> remaining = new ArrayList<>(layout.order());
+      remaining.removeAll(moving);
+      if (reserved(target)) {
+         // The bucket cannot be crossed: dropping on it places the block right before it.
+         target = null;
+         after = true;
+      }
+      int at;
+      if (target == null) {
+         at = after ? remaining.size() : 0;
       } else {
-         pinned.add(moved);
+         int index = remaining.indexOf(target);
+         if (index < 0) {
+            return layout;
+         }
+         at = index + (after ? 1 : 0);
       }
-      return new Layout(pinned, bucket);
-   }
-
-   /** Inserts the group right after a pinned target, pinning single-tab mods in the process. */
-   public static Layout movedAfterPinned(Layout layout, String moved, @Nullable String target) {
-      if (moved == null || target == null || moved.equals(target) || !layout.inPinned(target) || !layout.known(moved)) {
-         return layout;
-      }
-      List<String> pinned = new ArrayList<>(layout.pinned());
-      List<String> bucket = new ArrayList<>(layout.bucket());
-      pinned.remove(moved);
-      bucket.remove(moved);
-      int at = pinned.indexOf(target);
-      if (at < 0) {
-         return layout;
-      }
-      pinned.add(at + 1, moved);
-      return new Layout(pinned, bucket);
-   }
-
-   /** Inserts the group right after a bucket target, returning a pinned single-tab mod to the bucket. */
-   public static Layout movedAfterBucket(Layout layout, String moved, @Nullable String target) {
-      if (moved == null || target == null || moved.equals(target) || !layout.inBucket(target) || !layout.known(moved)) {
-         return layout;
-      }
-      List<String> pinned = new ArrayList<>(layout.pinned());
-      List<String> bucket = new ArrayList<>(layout.bucket());
-      pinned.remove(moved);
-      bucket.remove(moved);
-      int at = bucket.indexOf(target);
-      if (at < 0) {
-         return layout;
-      }
-      bucket.add(at + 1, moved);
-      return new Layout(pinned, bucket);
+      remaining.addAll(at, moving);
+      Layout next = new Layout(remaining);
+      return next.equals(layout) ? layout : next;
    }
 }
