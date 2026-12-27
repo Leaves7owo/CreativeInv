@@ -12,7 +12,7 @@ gradlew.bat build
 ./gradlew build
 ```
 
-产物 `build/libs/creativeinv-<版本号>.jar` 拖入 `mods/` 启动测试；`gradlew runClient`/`runServer`/`runData` 可用。版本号唯一来源是 `gradle.properties` 的 `mod_version`（`build.gradle` 的 `version` 与 mods.toml 均跟随）。
+产物 `build/libs/CreativeInv-<MC 版本>-forge-<版本号>.jar`（例如 `CreativeInv-1.20.1-forge-1.1.0.jar`）拖入 `mods/` 启动测试；`gradlew runClient`/`runServer`/`runData` 可用。版本号唯一来源是 `gradle.properties` 的 `mod_version`（`build.gradle` 的 `version` 与 mods.toml 均跟随）。
 
 运行单元测试：
 

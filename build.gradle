@@ -8,7 +8,8 @@ plugins {
 
 version = mod_version
 group = "dev.timeyea.creativeinv"
-archivesBaseName = "creativeinv"
+// Release artifact naming: <ModName>-<MinecraftVersion>-<Platform>-<ModVersion>.jar
+archivesBaseName = "${mod_name}-${minecraft_version}-forge"
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
