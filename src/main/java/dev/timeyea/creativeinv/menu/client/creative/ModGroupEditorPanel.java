@@ -5,6 +5,7 @@ import dev.timeyea.creativeinv.core.gfx.Icons;
 import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
 import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
+import dev.timeyea.creativeinv.compat.ImBlockerFocus;
 import dev.timeyea.creativeinv.core.theme.Colors;
 import dev.timeyea.creativeinv.core.theme.Palette;
 import dev.timeyea.creativeinv.core.theme.Theme;
@@ -35,6 +36,7 @@ public final class ModGroupEditorPanel implements Popup {
    private final String groupId;
    private final ModManagePanel.Host host;
    private final Runnable onRefresh;
+   private final GroupEditorLayout.Frame frame;
    private final int x;
    private final int y;
    private final int w;
@@ -44,6 +46,8 @@ public final class ModGroupEditorPanel implements Popup {
    private final int rowX;
    private final int rowW;
    private final GroupNameField field;
+   private final ImBlockerFocus.Handle ime;
+   private boolean closed;
    private int viewStart;
    private int scroll;
    private boolean scrollDragging;
@@ -56,14 +60,15 @@ public final class ModGroupEditorPanel implements Popup {
       Minecraft mc = Minecraft.getInstance();
       int sw = mc.getWindow().getGuiScaledWidth();
       int sh = mc.getWindow().getGuiScaledHeight();
-      this.w = Math.min(300, Math.max(200, sw - 24));
-      this.h = Math.min(250, Math.max(190, sh - 24));
-      this.x = (sw - this.w) / 2;
-      this.y = (sh - this.h) / 2;
-      this.fieldY = this.y + 36;
-      this.footerY = this.y + this.h - 24;
-      this.rowX = this.x + 6;
-      this.rowW = this.w - 12;
+      this.frame = GroupEditorLayout.frame(sw, sh);
+      this.w = this.frame.w();
+      this.h = this.frame.h();
+      this.x = this.frame.x();
+      this.y = this.frame.y();
+      this.fieldY = this.frame.fieldY();
+      this.footerY = this.frame.footerY();
+      this.rowX = this.frame.rowX();
+      this.rowW = this.frame.rowW();
       ModGroupDef def = this.def();
       ModCatalog.Group group = this.group();
       if (def != null && def.name() != null) {
@@ -73,6 +78,56 @@ public final class ModGroupEditorPanel implements Popup {
       } else {
          this.field = new GroupNameField(this.groupId);
       }
+      this.ime = ImBlockerFocus.attach(new ImBlockerFocus.Target() {
+         @Override
+         public boolean isRenderable() {
+            return !ModGroupEditorPanel.this.closed && Popups.top() == ModGroupEditorPanel.this;
+         }
+
+         @Override
+         public double x() {
+            return ModGroupEditorPanel.this.x + 10.0;
+         }
+
+         @Override
+         public double y() {
+            return ModGroupEditorPanel.this.fieldY;
+         }
+
+         @Override
+         public double width() {
+            return ModGroupEditorPanel.this.fieldW();
+         }
+
+         @Override
+         public double height() {
+            return 18.0;
+         }
+
+         @Override
+         public double caretX() {
+            return ModGroupEditorPanel.this.caretXInField();
+         }
+
+         @Override
+         public double caretY() {
+            return 5.0;
+         }
+
+         @Override
+         public int fontHeight() {
+            return Minecraft.getInstance().font.lineHeight;
+         }
+      });
+   }
+
+   private double caretXInField() {
+      Font font = Minecraft.getInstance().font;
+      String text = this.field.text();
+      int cursor = Math.max(0, Math.min(this.field.cursor(), text.length()));
+      int from = Math.min(this.viewStart, cursor);
+      double caret = 5.0 + font.width(text.substring(from, cursor));
+      return Math.max(0.0, Math.min(caret, this.fieldW() - 4.0));
    }
 
    private @Nullable ModGroupDef def() {
@@ -97,7 +152,7 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private int closeX() {
-      return this.x + this.w - 18;
+      return GroupEditorLayout.closeX(this.frame);
    }
 
    /** Default groups always show their natural name and, when typed text differs, a restore button. */
@@ -110,15 +165,15 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private int hintY() {
-      return this.fieldY + 21;
+      return GroupEditorLayout.hintY(this.frame);
    }
 
    private int membersTitleY() {
-      return this.y + (this.showsDefaultHint() ? 74 : 62);
+      return GroupEditorLayout.membersTitleY(this.frame, this.showsDefaultHint());
    }
 
    private int membersTop() {
-      return this.membersTitleY() + 12;
+      return GroupEditorLayout.membersTop(this.frame, this.showsDefaultHint());
    }
 
    private String defaultNameText() {
@@ -132,9 +187,7 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private int fieldW() {
-      Rect restore = this.restoreRect();
-      int right = restore == null ? this.x + this.w - 10 : restore.x() - 4;
-      return Math.max(30, right - (this.x + 10));
+      return GroupEditorLayout.fieldWidth(this.frame, this.restoreRect());
    }
 
    private int restoreWidth() {
@@ -142,17 +195,15 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private @Nullable Rect restoreRect() {
-      if (!this.showsDefaultHint() || !this.nameDiffersFromDefault()) {
-         return null;
-      }
-      return new Rect(this.x + this.w - 10 - this.restoreWidth(), this.fieldY, this.restoreWidth(), 18);
+      return GroupEditorLayout.restoreRect(this.frame, this.showsDefaultHint(), this.nameDiffersFromDefault(),
+            this.restoreWidth());
    }
 
    private Rect deleteRect() {
       Component label = Component.translatable(this.isCustom()
             ? "creativeinv.groupedit.delete"
             : "creativeinv.groupedit.reset");
-      return buttonRect(this.x + 10, this.footerY + 2, label, 16);
+      return GroupEditorLayout.footerButton(this.frame, buttonWidth(label));
    }
 
    /** Sits between the delete/reset button and Done; shrinks instead of overlapping at narrow widths. */
@@ -161,43 +212,40 @@ public final class ModGroupEditorPanel implements Popup {
       int natural = Math.max(30, UiDraw.font().width(label) + 10);
       Rect delete = this.deleteRect();
       Rect done = this.doneRect();
-      int left = delete.x() + delete.w() + 4;
-      int width = Math.min(natural, Math.max(0, done.x() - 4 - left));
-      return new Rect(left, this.footerY + 2, width, 16);
+      return GroupEditorLayout.resetTabsRect(this.frame, delete, done, natural);
    }
 
    private Rect doneRect() {
       int width = Math.max(34, UiDraw.font().width(Component.translatable("creativeinv.groupedit.done")) + 14);
-      return new Rect(this.x + this.w - 10 - width, this.footerY + 2, width, 16);
+      return GroupEditorLayout.footerButtonRight(this.frame, width);
    }
 
    private Rect memberRowRect(int y) {
-      return new Rect(this.rowX, y, this.rowW, 18);
+      return GroupEditorLayout.memberRow(this.frame, y);
    }
 
    private Rect memberRemoveRect(int y) {
-      return new Rect(this.x + this.w - 20, y + 2, 14, 14);
+      return GroupEditorLayout.memberRemove(this.frame, y);
    }
 
-   private static Rect buttonRect(int bx, int by, Component label, int bh) {
-      int bw = Math.max(34, UiDraw.font().width(label) + 14);
-      return new Rect(bx, by, bw, bh);
+   private static int buttonWidth(Component label) {
+      return Math.max(34, UiDraw.font().width(label) + 14);
    }
 
    private int visibleMemberRows() {
-      return Math.max(1, (this.footerY - 4 - this.membersTop()) / 18);
+      return GroupEditorLayout.visibleMemberRows(this.frame, this.showsDefaultHint());
    }
 
    private int maxScroll(int memberCount) {
-      return Math.max(0, memberCount - this.visibleMemberRows());
+      return GroupEditorLayout.maxScroll(memberCount, this.visibleMemberRows());
    }
 
    private int memberViewHeight() {
-      return this.visibleMemberRows() * 18;
+      return GroupEditorLayout.memberViewHeight(this.visibleMemberRows());
    }
 
    private int memberScrollCenterX() {
-      return this.x + this.w - 4;
+      return GroupEditorLayout.memberScrollCenterX(this.frame);
    }
 
    private int memberScrollTrackTop() {
@@ -285,6 +333,7 @@ public final class ModGroupEditorPanel implements Popup {
    private void restoreName() {
       this.field.setValue(this.defaultNameText());
       this.viewStart = 0;
+      this.ime.caretMoved();
       UiSounds.click();
    }
 
@@ -330,29 +379,16 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private int previousIndex(String text, int index) {
-      if (index <= 0) {
-         return 0;
-      }
-      int prev = index - 1;
-      if (prev > 0 && Character.isLowSurrogate(text.charAt(prev)) && Character.isHighSurrogate(text.charAt(prev - 1))) {
-         prev--;
-      }
-      return prev;
+      return TextCursors.previousIndex(text, index);
    }
 
    private int nextIndex(String text, int index) {
-      if (index >= text.length()) {
-         return text.length();
-      }
-      int next = index + 1;
-      if (next < text.length() && Character.isHighSurrogate(text.charAt(index)) && Character.isLowSurrogate(text.charAt(next))) {
-         next++;
-      }
-      return next;
+      return TextCursors.nextIndex(text, index);
    }
 
    /** Keeps the cursor inside the visible field slice; called every frame before drawing. */
    private void ensureView(Font font, int room) {
+      int previous = this.viewStart;
       String text = this.field.text();
       int cursor = this.field.cursor();
       if (this.viewStart > cursor || this.viewStart > text.length()) {
@@ -374,6 +410,9 @@ public final class ModGroupEditorPanel implements Popup {
       if (this.viewStart > text.length()) {
          this.viewStart = text.length();
       }
+      if (this.viewStart != previous) {
+         this.ime.caretMoved();
+      }
    }
 
    private int indexAt(Font font, double mouseX) {
@@ -393,19 +432,13 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private String filterClipboard(String value) {
-      StringBuilder out = new StringBuilder();
-      for (int i = 0; i < value.length(); ) {
-         int cp = value.codePointAt(i);
-         i += Character.charCount(cp);
-         if (cp <= Character.MAX_VALUE && SharedConstants.isAllowedChatCharacter((char)cp)) {
-            out.appendCodePoint(cp);
-         }
-      }
-      return out.toString();
+      return TextCursors.filterCodePoints(value,
+            cp -> cp <= Character.MAX_VALUE && SharedConstants.isAllowedChatCharacter((char)cp));
    }
 
    @Override
    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+      this.ime.sync(!this.closed && Popups.top() == this);
       Theme t = Theme.current();
       Palette p = t.palette();
       Font font = UiDraw.font();
@@ -611,6 +644,7 @@ public final class ModGroupEditorPanel implements Popup {
       if (mouseX >= this.x + 10 && mouseX < this.x + 10 + this.fieldW()
             && mouseY >= this.fieldY && mouseY < this.fieldY + 18) {
          this.field.setCursor(this.indexAt(UiDraw.font(), mouseX));
+         this.ime.caretMoved();
          return true;
       }
       List<ModCatalog.Tab> members = this.memberTabs();
@@ -667,6 +701,21 @@ public final class ModGroupEditorPanel implements Popup {
 
    @Override
    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+      String beforeText = this.field.text();
+      int beforeCursor = this.field.cursor();
+      int beforeSelStart = this.field.selectionStart();
+      int beforeSelEnd = this.field.selectionEnd();
+      boolean handled = this.handleKeyPressed(keyCode, scanCode, modifiers);
+      if (handled && (!this.field.text().equals(beforeText)
+            || this.field.cursor() != beforeCursor
+            || this.field.selectionStart() != beforeSelStart
+            || this.field.selectionEnd() != beforeSelEnd)) {
+         this.ime.caretMoved();
+      }
+      return handled;
+   }
+
+   private boolean handleKeyPressed(int keyCode, int scanCode, int modifiers) {
       boolean ctrl = Screen.hasControlDown();
       boolean shift = Screen.hasShiftDown();
       Minecraft mc = Minecraft.getInstance();
@@ -739,7 +788,11 @@ public final class ModGroupEditorPanel implements Popup {
       if (!SharedConstants.isAllowedChatCharacter(character)) {
          return false;
       }
+      int before = this.field.text().length();
       this.field.insert(String.valueOf(character), GroupNameField.MAX_LENGTH);
+      if (this.field.text().length() != before) {
+         this.ime.caretMoved();
+      }
       return true;
    }
 
@@ -753,9 +806,10 @@ public final class ModGroupEditorPanel implements Popup {
       return true;
    }
 
-   private record Rect(int x, int y, int w, int h) {
-      boolean hit(double mx, double my) {
-         return mx >= this.x && mx < this.x + this.w && my >= this.y && my < this.y + this.h;
-      }
+   @Override
+   public void onClose() {
+      this.closed = true;
+      this.ime.blur();
    }
+
 }

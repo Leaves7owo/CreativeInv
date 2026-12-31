@@ -1,6 +1,7 @@
 package dev.timeyea.creativeinv.menu.client.creative.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -87,5 +88,26 @@ class SearchQueryTest {
    void unknownPrefixIsPlainText() {
       assertEquals(List.of(new SearchQuery.Term('\0', "^foo")), SearchQuery.parse("^foo").get(0).positive());
       assertEquals(List.of(new SearchQuery.Term('\0', "minecraft:stone")), SearchQuery.parse("minecraft:stone").get(0).positive());
+   }
+
+   @Test
+   void detectsOnlyTooltipPrefixTerms() {
+      assertTrue(SearchQuery.hasTooltipTerm(SearchQuery.parse("$durability")));
+      assertTrue(SearchQuery.hasTooltipTerm(SearchQuery.parse("stone -$durability")));
+      assertFalse(SearchQuery.hasTooltipTerm(SearchQuery.parse("foo$bar stone")));
+      assertFalse(SearchQuery.hasTooltipTerm(SearchQuery.parse("@$foo")));
+      assertFalse(SearchQuery.hasTooltipTerm(SearchQuery.parse("$")));
+      assertFalse(SearchQuery.hasTooltipTerm(SearchQuery.parse("stone")));
+   }
+
+   @Test
+   void tooltipOnlyQueriesSkipNameIndex() {
+      assertFalse(SearchQuery.needsIndex(SearchQuery.parse("$durability")));
+      assertFalse(SearchQuery.needsIndex(SearchQuery.parse("$durability -$binding")));
+      assertFalse(SearchQuery.needsIndex(SearchQuery.parse("$")));
+      assertTrue(SearchQuery.needsIndex(SearchQuery.parse("stone")));
+      assertTrue(SearchQuery.needsIndex(SearchQuery.parse("@minecraft $durability")));
+      assertTrue(SearchQuery.needsIndex(SearchQuery.parse("-$durability stone")));
+      assertTrue(SearchQuery.needsIndex(SearchQuery.parse("#log")));
    }
 }

@@ -1,5 +1,6 @@
 package dev.timeyea.creativeinv.client;
 
+import dev.timeyea.creativeinv.core.CreativeAccess;
 import dev.timeyea.creativeinv.menu.client.creative.CreativeConfig;
 import dev.timeyea.creativeinv.menu.client.creative.CreativeInventoryScreen;
 import javax.annotation.Nullable;
@@ -29,6 +30,9 @@ public final class CreativeScreenRouter {
             return requested;
         }
         if (!CreativeConfig.useCreativeInvScreen()) {
+            return requested;
+        }
+        if (!CreativeAccess.probe()) {
             return requested;
         }
         Screen replacement = CreativeInventoryScreen.replacing(requested);

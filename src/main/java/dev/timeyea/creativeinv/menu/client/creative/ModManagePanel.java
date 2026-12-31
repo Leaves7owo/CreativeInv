@@ -6,6 +6,7 @@ import dev.timeyea.creativeinv.core.gfx.Icons;
 import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
 import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
+import dev.timeyea.creativeinv.compat.ImBlockerFocus;
 import dev.timeyea.creativeinv.core.theme.Palette;
 import dev.timeyea.creativeinv.core.theme.Theme;
 import dev.timeyea.creativeinv.core.widget.UiSounds;
@@ -65,12 +66,6 @@ public final class ModManagePanel implements Popup {
       }
    }
 
-   private record Rect(int x, int y, int w, int h) {
-      boolean hit(double mx, double my) {
-         return mx >= this.x && mx < this.x + this.w && my >= this.y && my < this.y + this.h;
-      }
-   }
-
    /**
     * A group drag carries {@code groups}; a tab drag carries {@code tabs} in display order. For a
     * tab drag {@code tab} is the row that started the drag (used for the ghost when only one tab is
@@ -100,6 +95,7 @@ public final class ModManagePanel implements Popup {
    private final Host host;
    @Nullable
    private final String initialGroup;
+   private final ModManageLayout.Frame frame;
    private final int x;
    private final int y;
    private final int w;
@@ -121,7 +117,10 @@ public final class ModManagePanel implements Popup {
    private boolean canResetTabs;
    private boolean canResetGroups;
    private String query = "";
+   private final ImBlockerFocus.Handle ime;
+   private boolean closed;
    private int scroll;
+   private int[] rowTops = new int[]{0};
    private boolean scrollDragging;
    private int scrollGrab;
    @Nullable
@@ -139,18 +138,19 @@ public final class ModManagePanel implements Popup {
       Minecraft mc = Minecraft.getInstance();
       int sw = mc.getWindow().getGuiScaledWidth();
       int sh = mc.getWindow().getGuiScaledHeight();
-      this.w = Math.min(360, Math.max(140, sw - 24));
-      this.h = Math.min(380, Math.max(140, sh - 24));
-      this.x = (sw - this.w) / 2;
-      this.y = (sh - this.h) / 2;
-      this.searchX = this.x + 10;
-      this.searchY = this.y + 28;
-      this.searchW = this.w - 20;
-      this.searchH = 18;
-      this.toolbarY = this.searchY + this.searchH + 6;
-      this.listTop = this.toolbarY + 16 + 5;
-      this.footerY = this.y + this.h - 22;
-      this.listBottom = this.footerY - 2;
+      this.frame = ModManageLayout.frame(sw, sh);
+      this.w = this.frame.w();
+      this.h = this.frame.h();
+      this.x = this.frame.x();
+      this.y = this.frame.y();
+      this.searchX = this.frame.searchX();
+      this.searchY = this.frame.searchY();
+      this.searchW = this.frame.searchW();
+      this.searchH = this.frame.searchH();
+      this.toolbarY = this.frame.toolbarY();
+      this.listTop = this.frame.listTop();
+      this.footerY = this.frame.footerY();
+      this.listBottom = this.frame.listBottom();
       if (initialGroup != null) {
          this.expanded.add(initialGroup);
       }
@@ -158,6 +158,49 @@ public final class ModManagePanel implements Popup {
       this.rebuild();
       this.revealInitialGroup();
       this.updateResetFlags();
+      this.ime = ImBlockerFocus.attach(new ImBlockerFocus.Target() {
+         @Override
+         public boolean isRenderable() {
+            return !ModManagePanel.this.closed && Popups.top() == ModManagePanel.this;
+         }
+
+         @Override
+         public double x() {
+            return ModManagePanel.this.searchX;
+         }
+
+         @Override
+         public double y() {
+            return ModManagePanel.this.searchY;
+         }
+
+         @Override
+         public double width() {
+            return ModManagePanel.this.searchW;
+         }
+
+         @Override
+         public double height() {
+            return ModManagePanel.this.searchH;
+         }
+
+         @Override
+         public double caretX() {
+            Font font = Minecraft.getInstance().font;
+            double caret = 16.0 + font.width(ModManagePanel.this.query);
+            return Math.max(0.0, Math.min(caret, ModManagePanel.this.searchW - 4.0));
+         }
+
+         @Override
+         public double caretY() {
+            return 5.0;
+         }
+
+         @Override
+         public int fontHeight() {
+            return Minecraft.getInstance().font.lineHeight;
+         }
+      });
    }
 
    private void rebuild() {
@@ -176,6 +219,11 @@ public final class ModManagePanel implements Popup {
             }
          }
       }
+      int[] heights = new int[this.rows.size()];
+      for (int i = 0; i < this.rows.size(); i++) {
+         heights[i] = this.rows.get(i).height();
+      }
+      this.rowTops = ModManageLayout.rowTops(heights);
       this.clampScroll();
    }
 
@@ -248,15 +296,11 @@ public final class ModManagePanel implements Popup {
    }
 
    private int viewHeight() {
-      return Math.max(0, this.listBottom - this.listTop);
+      return ModManageLayout.viewHeight(this.listTop, this.listBottom);
    }
 
    private int contentHeight() {
-      int height = 0;
-      for (Row row : this.rows) {
-         height += row.height();
-      }
-      return height;
+      return ModManageLayout.contentHeight(this.rowTops);
    }
 
    private int maxScroll() {
@@ -315,31 +359,15 @@ public final class ModManagePanel implements Popup {
    }
 
    private int rowTop(int index) {
-      int y = 0;
-      for (int i = 0; i < index && i < this.rows.size(); i++) {
-         y += this.rows.get(i).height();
-      }
-      return y;
+      return ModManageLayout.rowTop(this.rowTops, index);
    }
 
    private int rowIndexAt(double mouseY) {
-      if (this.rows.isEmpty() || mouseY < this.listTop || mouseY >= this.listBottom) {
-         return -1;
-      }
-      int rel = (int)(mouseY - this.listTop) + this.scroll;
-      int y = 0;
-      for (int i = 0; i < this.rows.size(); i++) {
-         int rh = this.rows.get(i).height();
-         if (rel >= y && rel < y + rh) {
-            return i;
-         }
-         y += rh;
-      }
-      return -1;
+      return ModManageLayout.rowIndexAt(this.listTop, this.listBottom, this.scroll, this.rowTops, mouseY);
    }
 
    private int rowScreenY(int index) {
-      return this.listTop - this.scroll + this.rowTop(index);
+      return ModManageLayout.rowScreenY(this.listTop, this.scroll, this.rowTop(index));
    }
 
    private static int clampInt(int value, int min, int max) {
@@ -347,14 +375,11 @@ public final class ModManagePanel implements Popup {
    }
 
    private int lineY(int contentY) {
-      if (this.viewHeight() <= 0) {
-         return this.listTop;
-      }
-      return clampInt(this.listTop - this.scroll + contentY, this.listTop, this.listBottom - 1);
+      return ModManageLayout.lineY(this.listTop, this.listBottom, this.scroll, contentY);
    }
 
    private int clampContentLine(int contentY) {
-      return clampInt(contentY, 0, this.contentHeight());
+      return ModManageLayout.clampContentLine(contentY, this.contentHeight());
    }
 
    @Nullable
@@ -687,6 +712,7 @@ public final class ModManagePanel implements Popup {
       this.refreshModel();
       this.scrollToGroup(key);
       if (openEditor) {
+         this.ime.blur();
          Popups.open(new ModGroupEditorPanel(key, this.host, this::afterGroupChange));
       }
    }
@@ -843,6 +869,7 @@ public final class ModManagePanel implements Popup {
 
    @Override
    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+      this.ime.sync(!this.closed && Popups.top() == this);
       Theme t = Theme.current();
       Palette p = t.palette();
       Font font = UiDraw.font();
@@ -1078,6 +1105,7 @@ public final class ModManagePanel implements Popup {
             ModCatalog.Group group = row.group();
             if (this.editRect(sy, rowH).hit(mouseX, mouseY)) {
                UiSounds.click();
+               this.ime.blur();
                Popups.open(new ModGroupEditorPanel(group.id(), this.host, this::afterGroupChange));
                return true;
             }
@@ -1235,6 +1263,7 @@ public final class ModManagePanel implements Popup {
       this.drop = null;
       this.tabDrop = null;
       this.rebuild();
+      this.ime.caretMoved();
    }
 
    @Override
@@ -1249,6 +1278,10 @@ public final class ModManagePanel implements Popup {
 
    @Override
    public void onClose() {
+      this.closed = true;
+      this.ime.blur();
+      CreativeGroupsConfig.flush();
+      CreativeConfig.flush();
       CreativeGroupsConfig.endUndoSession();
    }
 }

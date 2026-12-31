@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.timeyea.creativeinv.core.JsonFiles;
 import dev.timeyea.creativeinv.core.ModContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +35,9 @@ public final class CreativeGroupsConfig {
    private static List<ModGroupDef> definitions = List.of();
    private static @Nullable List<LegacyGroup> legacy;
    private static boolean loaded;
+   private static final int SAVE_DELAY_TICKS = 20;
+   private static boolean dirty;
+   private static int dirtyTicks;
 
    private CreativeGroupsConfig() {
    }
@@ -44,6 +48,8 @@ public final class CreativeGroupsConfig {
    public static void load() {
       loaded = true;
       legacy = null;
+      dirty = false;
+      dirtyTicks = 0;
       clearSessionHistory();
       if (!Files.isRegularFile(FILE)) {
          definitions = List.of();
@@ -54,6 +60,7 @@ public final class CreativeGroupsConfig {
          JsonElement rootElement = JsonParser.parseString(text);
          if (!rootElement.isJsonObject()) {
             ModContext.LOGGER.warn("Could not read {}: root is not a JSON object", FILE);
+            JsonFiles.backupCorrupt(FILE);
             definitions = List.of();
             return;
          }
@@ -69,6 +76,8 @@ public final class CreativeGroupsConfig {
          }
          JsonElement groupsElement = root.get("groups");
          if (groupsElement == null || !groupsElement.isJsonArray()) {
+            ModContext.LOGGER.warn("Could not read {}: missing groups array", FILE);
+            JsonFiles.backupCorrupt(FILE);
             definitions = List.of();
             return;
          }
@@ -80,7 +89,8 @@ public final class CreativeGroupsConfig {
             definitions = List.of();
          }
       } catch (IOException | RuntimeException e) {
-         ModContext.LOGGER.warn("Could not read {}: {}", FILE, e.toString());
+         ModContext.LOGGER.warn("Could not read {}", FILE, e);
+         JsonFiles.backupCorrupt(FILE);
          definitions = List.of();
          legacy = null;
       }
@@ -227,7 +237,8 @@ public final class CreativeGroupsConfig {
       definitions = ModGroupDefs.normalize(out);
       legacy = null;
       clearSessionHistory();
-      save();
+      markDirty();
+      flush();
       if (!remap.isEmpty()) {
          List<String> stored = CreativeConfig.modOrder();
          List<String> next = new ArrayList<>(stored.size());
@@ -235,6 +246,7 @@ public final class CreativeGroupsConfig {
             next.add(remap.getOrDefault(id, id));
          }
          CreativeConfig.remapModOrder(next);
+         CreativeConfig.flush();
       }
    }
 
@@ -367,7 +379,7 @@ public final class CreativeGroupsConfig {
       definitions = snapshot.defs();
       CreativeConfig.store(snapshot.tabOrder());
       CreativeConfig.storeModOrder(snapshot.modOrder());
-      save();
+      markDirty();
       return true;
    }
 
@@ -390,7 +402,7 @@ public final class CreativeGroupsConfig {
       }
       recordUndo();
       definitions = normalized;
-      save();
+      markDirty();
       return definitions;
    }
 
@@ -414,9 +426,33 @@ public final class CreativeGroupsConfig {
       }
       if (defsChanged) {
          definitions = normalized;
-         save();
+         markDirty();
       }
       return true;
+   }
+
+   /** Writes pending group changes immediately; called on panel/screen close, logout and reload. */
+   public static void flush() {
+      if (dirty) {
+         save();
+      }
+   }
+
+   /** Debounces group-file writes so rapid edits and undo operations share one write. */
+   public static void tick() {
+      if (!dirty) {
+         dirtyTicks = 0;
+         return;
+      }
+      if (++dirtyTicks >= SAVE_DELAY_TICKS) {
+         dirtyTicks = 0;
+         save();
+      }
+   }
+
+   private static void markDirty() {
+      dirty = true;
+      dirtyTicks = 0;
    }
 
    private static void recordUndo() {
@@ -434,9 +470,6 @@ public final class CreativeGroupsConfig {
 
    private static void save() {
       try {
-         if (FILE.getParent() != null) {
-            Files.createDirectories(FILE.getParent());
-         }
          JsonObject root = new JsonObject();
          root.addProperty("schema", SCHEMA);
          JsonArray groups = new JsonArray();
@@ -452,9 +485,11 @@ public final class CreativeGroupsConfig {
             groups.add(obj);
          }
          root.add("groups", groups);
-         Files.writeString(FILE, GSON.toJson(root), StandardCharsets.UTF_8);
+         JsonFiles.writeAtomically(FILE, GSON.toJson(root));
+         dirty = false;
+         dirtyTicks = 0;
       } catch (IOException e) {
-         ModContext.LOGGER.warn("Could not write {}: {}", FILE, e.toString());
+         ModContext.LOGGER.warn("Could not write {}", FILE, e);
       }
    }
 

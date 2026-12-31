@@ -61,6 +61,41 @@ public final class SearchQuery {
       return List.copyOf(groups);
    }
 
+   static boolean hasTooltipTerm(List<Group> groups) {
+      for (Group group : groups) {
+         for (Term term : group.positive()) {
+            if (term.prefix() == '$') {
+               return true;
+            }
+         }
+         for (Term term : group.negative()) {
+            if (term.prefix() == '$') {
+               return true;
+            }
+         }
+      }
+
+      return false;
+   }
+
+   /** True when any term needs the item name/tag/mod index rather than only tooltips. */
+   static boolean needsIndex(List<Group> groups) {
+      for (Group group : groups) {
+         for (Term term : group.positive()) {
+            if (term.prefix() != '$') {
+               return true;
+            }
+         }
+         for (Term term : group.negative()) {
+            if (term.prefix() != '$') {
+               return true;
+            }
+         }
+      }
+
+      return false;
+   }
+
    @Nullable
    private static Term parseTerm(String text) {
       char first = text.charAt(0);

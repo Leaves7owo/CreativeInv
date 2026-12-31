@@ -57,7 +57,13 @@ if (project.hasProperty('asciiBuildDir')) {
     layout.buildDirectory = file(project.property('asciiBuildDir'))
 } else if (!projectDir.absolutePath.toCharArray().every { (int)it < 128 }) {
     test.enabled = false
-    logger.lifecycle('Unit tests skipped: the project path contains non-ASCII characters. Run them with -PasciiBuildDir=<ascii path>.')
+    def explicitTest = gradle.startParameter.taskNames.any { it == 'test' || it.endsWith(':test') }
+    if (explicitTest) {
+        throw new GradleException('Cannot run unit tests from a non-ASCII project path on Windows. '
+                + 'Re-run with -PasciiBuildDir=<ascii path> (for example -PasciiBuildDir=C:/Temp/creativeinv-build).')
+    }
+    logger.warn('Unit tests skipped: the project path contains non-ASCII characters. '
+            + 'Run them explicitly with -PasciiBuildDir=<ascii path>.')
 }
 
 // mods.toml / pack.mcmeta 里的 ${mod_id} 等由 Gradle expand 替换（与 scaffold 的 {{}} 不冲突）。

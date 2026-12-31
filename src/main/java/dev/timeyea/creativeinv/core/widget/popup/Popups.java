@@ -22,8 +22,12 @@ public final class Popups {
    private static Screen owner;
 
    public static void open(Popup popup) {
+      Screen current = Minecraft.getInstance().screen;
+      if (owner != null && owner != current) {
+         closeAll();
+      }
       STACK.push(popup);
-      owner = Minecraft.getInstance().screen;
+      owner = current;
       if (popup.isModal()) {
          dim.set(1.0F);
       }
@@ -56,6 +60,7 @@ public final class Popups {
 
       CLOSING.clear();
       dim.snap(0.0F);
+      owner = null;
    }
 
    @Nullable
@@ -69,14 +74,6 @@ public final class Popups {
 
    public static boolean isOpen(Popup popup) {
       return STACK.contains(popup);
-   }
-
-   public static void onScreenChanged(@Nullable Screen screen) {
-      if (screen != owner) {
-         closeAll();
-      }
-
-      owner = screen;
    }
 
    public static void render(GuiGraphics g, int mouseX, int mouseY, float partialTick, int w, int h) {

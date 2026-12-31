@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.timeyea.creativeinv.client.CreativeScreenPolicy;
+import dev.timeyea.creativeinv.core.JsonFiles;
 import dev.timeyea.creativeinv.core.ModContext;
 import dev.timeyea.creativeinv.core.theme.GridStyle;
 import dev.timeyea.creativeinv.core.theme.Skin;
@@ -71,6 +72,9 @@ public final class CreativeConfig {
     private static int cellSize = CELL_DEFAULT;
     private static String panelSize = PANEL_AUTO;
     private static String screenMode = SCREEN_CREATIVEINV;
+    private static final int SAVE_DELAY_TICKS = 20;
+    private static boolean dirty;
+    private static int dirtyTicks;
 
     private CreativeConfig() {
     }
@@ -150,10 +154,12 @@ public final class CreativeConfig {
                 screenMode = normalizeScreenMode(rawScreen);
             }
             if (legacyGrid || legacyNames || migrated || !FILE.equals(source)) {
-                save();
+                markDirty();
+                flush();
             }
-        } catch (Exception e) {
-            ModContext.LOGGER.warn("Could not read {}: {}", source, e.toString());
+         } catch (Exception e) {
+            ModContext.LOGGER.warn("Could not read {}", source, e);
+            JsonFiles.backupCorrupt(source);
             tabOrder = List.of();
             modOrder = List.of();
             theme = THEME_VANILLA;
@@ -173,7 +179,7 @@ public final class CreativeConfig {
 
     public static void store(List<String> order) {
         tabOrder = List.copyOf(order);
-        save();
+        markDirty();
     }
 
     public static void reset() {
@@ -189,7 +195,7 @@ public final class CreativeConfig {
         List<String> next = ModOrder.normalize(order);
         if (!next.equals(modOrder)) {
             modOrder = next;
-            save();
+            markDirty();
         }
     }
 
@@ -198,14 +204,14 @@ public final class CreativeConfig {
         List<String> next = ModOrder.normalize(order);
         if (!next.equals(modOrder)) {
             modOrder = next;
-            save();
+            markDirty();
         }
     }
 
     public static void resetModOrder() {
         if (!modOrder.isEmpty()) {
             modOrder = List.of();
-            save();
+            markDirty();
         }
     }
 
@@ -215,7 +221,7 @@ public final class CreativeConfig {
 
     public static void storeTheme(String id) {
         theme = normalizeTheme(id);
-        save();
+        markDirty();
     }
 
     public static String normalizeTheme(String id) {
@@ -239,7 +245,7 @@ public final class CreativeConfig {
         String normalized = normalizeGridStyle(id);
         if (!normalized.equals(gridStyle)) {
             gridStyle = normalized;
-            save();
+            markDirty();
         }
     }
 
@@ -261,7 +267,7 @@ public final class CreativeConfig {
         String normalized = normalizeSurfaceTexture(id);
         if (!normalized.equals(surfaceTexture)) {
             surfaceTexture = normalized;
-            save();
+            markDirty();
         }
     }
 
@@ -285,7 +291,7 @@ public final class CreativeConfig {
 
     public static void storeSidebarCollapsed(boolean value) {
         sidebarCollapsed = value;
-        save();
+        markDirty();
     }
 
     /** Explicit sidebar width in pixels, or {@link #SIDEBAR_WIDTH_AUTO} for the size-derived width. */
@@ -294,11 +300,21 @@ public final class CreativeConfig {
     }
 
     public static void storeSidebarWidth(int value) {
+        previewSidebarWidth(value);
+    }
+
+    /**
+     * Applies a slider preview without touching disk. Call {@link #flushDisplay()}
+     * when the drag finishes so a drag writes the config at most once.
+     */
+    public static boolean previewSidebarWidth(int value) {
         int normalized = normalizeSidebarWidth(value);
-        if (normalized != sidebarWidth) {
-            sidebarWidth = normalized;
-            save();
+        if (normalized == sidebarWidth) {
+            return false;
         }
+        sidebarWidth = normalized;
+        markDirty();
+        return true;
     }
 
     public static int normalizeSidebarWidth(int value) {
@@ -310,11 +326,23 @@ public final class CreativeConfig {
     }
 
     public static void storeCellSize(int value) {
+        previewCellSize(value);
+    }
+
+    /** Cell-size counterpart of {@link #previewSidebarWidth(int)}. */
+    public static boolean previewCellSize(int value) {
         int normalized = normalizeCell(value);
-        if (normalized != cellSize) {
-            cellSize = normalized;
-            save();
+        if (normalized == cellSize) {
+            return false;
         }
+        cellSize = normalized;
+        markDirty();
+        return true;
+    }
+
+    /** Persists previewed display values (for example when a slider drag ends). */
+    public static void flushDisplay() {
+        flush();
     }
 
     public static int normalizeCell(int value) {
@@ -329,7 +357,7 @@ public final class CreativeConfig {
         String normalized = normalizePanelSize(id);
         if (!normalized.equals(panelSize)) {
             panelSize = normalized;
-            save();
+            markDirty();
         }
     }
 
@@ -351,7 +379,7 @@ public final class CreativeConfig {
         String normalized = normalizeScreenMode(id);
         if (!normalized.equals(screenMode)) {
             screenMode = normalized;
-            save();
+            markDirty();
         }
     }
 
@@ -373,13 +401,36 @@ public final class CreativeConfig {
         cellSize = CELL_DEFAULT;
         panelSize = PANEL_AUTO;
         screenMode = SCREEN_CREATIVEINV;
-        save();
+        markDirty();
         applyTheme();
+    }
+
+    /** Writes pending config changes immediately; called on screen close, logout and reload. */
+    public static void flush() {
+        if (dirty) {
+            save();
+        }
+    }
+
+    /** Debounces config writes: rapid edits within one second collapse into one file write. */
+    public static void tick() {
+        if (!dirty) {
+            dirtyTicks = 0;
+            return;
+        }
+        if (++dirtyTicks >= SAVE_DELAY_TICKS) {
+            dirtyTicks = 0;
+            save();
+        }
+    }
+
+    private static void markDirty() {
+        dirty = true;
+        dirtyTicks = 0;
     }
 
     private static void save() {
         try {
-            Files.createDirectories(FILE.getParent());
             JsonObject obj = new JsonObject();
             obj.addProperty("theme", theme);
             obj.addProperty("gridStyle", gridStyle);
@@ -395,9 +446,11 @@ public final class CreativeConfig {
             obj.addProperty("cellSize", cellSize);
             obj.addProperty("panelSize", panelSize);
             obj.addProperty("screenMode", screenMode);
-            Files.writeString(FILE, GSON.toJson(obj), StandardCharsets.UTF_8);
+            JsonFiles.writeAtomically(FILE, GSON.toJson(obj));
+            dirty = false;
+            dirtyTicks = 0;
         } catch (IOException e) {
-            ModContext.LOGGER.warn("Could not write {}: {}", FILE, e.toString());
+            ModContext.LOGGER.warn("Could not write {}", FILE, e);
         }
     }
 }

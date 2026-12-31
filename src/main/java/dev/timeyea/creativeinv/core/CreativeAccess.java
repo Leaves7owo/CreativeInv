@@ -2,6 +2,8 @@ package dev.timeyea.creativeinv.core;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.world.inventory.Slot;
@@ -14,6 +16,11 @@ import org.jetbrains.annotations.Nullable;
  * refmap is needed.
  */
 public final class CreativeAccess {
+    private static final Map<String, Field> FIELDS = new ConcurrentHashMap<>();
+    private static final Map<String, Method> METHODS = new ConcurrentHashMap<>();
+    private static final Object PROBE_LOCK = new Object();
+    private static volatile boolean probed;
+    private static volatile boolean available;
     private final CreativeModeInventoryScreen screen;
 
     private CreativeAccess(CreativeModeInventoryScreen screen) {
@@ -22,6 +29,39 @@ public final class CreativeAccess {
 
     public static CreativeAccess of(CreativeModeInventoryScreen screen) {
         return new CreativeAccess(screen);
+    }
+
+    /**
+     * Checks every vanilla member the custom creative screen relies on. Stored once so a
+     * mapping change falls back to the vanilla screen instead of breaking screen creation.
+     */
+    public static boolean probe() {
+        if (probed) {
+            return available;
+        }
+        synchronized (PROBE_LOCK) {
+            if (probed) {
+                return available;
+            }
+            boolean ok;
+            try {
+                selectedTab();
+                field(CreativeModeInventoryScreen.class, "searchBox", "f_98510_");
+                field(CreativeModeInventoryScreen.class, "destroyItemSlot", "f_98512_");
+                method(CreativeModeInventoryScreen.class, "selectTab", "m_98560_", CreativeModeTab.class);
+                field(EditBox.class, "displayPos", "f_94100_");
+                field(EditBox.class, "highlightPos", "f_94102_");
+                field(Slot.class, "x", "f_40220_");
+                field(Slot.class, "y", "f_40221_");
+                ok = true;
+            } catch (RuntimeException e) {
+                ModContext.LOGGER.warn("CreativeInv screen unavailable: creative-screen access changed", e);
+                ok = false;
+            }
+            available = ok;
+            probed = true;
+            return ok;
+        }
     }
 
     public void selectTab(CreativeModeTab tab) {
@@ -66,11 +106,17 @@ public final class CreativeAccess {
     }
 
     private static Field field(Class<?> owner, String official, String srg) {
+        String key = owner.getName() + '#' + official;
+        Field cached = FIELDS.get(key);
+        if (cached != null) {
+            return cached;
+        }
         for (Class<?> c = owner; c != null && c != Object.class; c = c.getSuperclass()) {
             for (String name : new String[]{official, srg}) {
                 try {
                     Field f = c.getDeclaredField(name);
                     f.setAccessible(true);
+                    FIELDS.putIfAbsent(key, f);
                     return f;
                 } catch (NoSuchFieldException ignored) {
                 } catch (RuntimeException e) {
@@ -82,10 +128,19 @@ public final class CreativeAccess {
     }
 
     private static Method method(Class<?> owner, String official, String srg, Class<?>... params) {
+        StringBuilder key = new StringBuilder(owner.getName()).append('#').append(official);
+        for (Class<?> param : params) {
+            key.append('(').append(param.getName()).append(')');
+        }
+        Method cached = METHODS.get(key.toString());
+        if (cached != null) {
+            return cached;
+        }
         for (String name : new String[]{official, srg}) {
             try {
                 Method m = owner.getDeclaredMethod(name, params);
                 m.setAccessible(true);
+                METHODS.putIfAbsent(key.toString(), m);
                 return m;
             } catch (NoSuchMethodException ignored) {
             } catch (RuntimeException e) {

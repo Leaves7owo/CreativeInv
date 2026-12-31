@@ -21,11 +21,10 @@ import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Index over the search tab's display items. Built once per tab-contents instance and
- * reused for every query: mod keys and tags are grouped into bitsets up front, names are
- * plain lowercase strings, and tooltip text (the expensive part) is only produced on the
- * first '$' query. When Just Enough Characters is installed, its pinyin tree indexes the
- * names (eagerly) and tooltip lines (lazily alongside the tooltip pass).
+ * Index over the search tab's display items. The snapshot is cheap; names, tags, mod keys
+ * and the name pinyin tree are filled a slice at a time by {@link #advanceIndex(long)}, and
+ * tooltip text is filled lazily by {@link #advanceTooltips(long)}. Both passes always leave
+ * the already-indexed prefix queryable, so large modpacks stay responsive while they catch up.
  */
 final class SearchCorpus {
    private final List<ItemStack> items;
@@ -35,44 +34,90 @@ final class SearchCorpus {
    private final Map<String, BitSet> mods = new HashMap<>();
    private final Map<String, Set<String>> modKeyCache = new HashMap<>();
    @Nullable
-   private final Object nameTree;
+   private Object nameTree;
+   private boolean indexStarted;
+   private boolean indexComplete;
+   private int indexProgress;
    @Nullable
    private volatile String[] tooltips;
    @Nullable
    private volatile Object tooltipTree;
+   private boolean tooltipsStarted;
+   private boolean tooltipsComplete;
+   private int tooltipProgress;
 
    SearchCorpus(List<ItemStack> items) {
       this.items = items;
       this.size = items.size();
       this.names = new String[this.size];
-      Object tree = Pinyin.newTreeSearcher();
-      for (int i = 0; i < this.size; i++) {
-         ItemStack stack = items.get(i);
-         if (stack == null || stack.isEmpty()) {
-            this.names[i] = "";
-            continue;
-         }
+      this.indexComplete = this.size == 0;
+      this.tooltipsComplete = this.size == 0;
+   }
 
-         ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-         String id = key.toString().toLowerCase(Locale.ROOT);
-         String name = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
-         this.names[i] = name + "\n" + id;
-         if (tree != null) {
-            Pinyin.put(tree, name, i);
-         }
-
-         for (String modKey : this.modKeys(key.getNamespace())) {
-            this.mods.computeIfAbsent(modKey, ignored -> new BitSet(this.size)).set(i);
-         }
-
-         int index = i;
-         stack.getTags().forEach(tag -> {
-            String tagKey = tag.location().toString().toLowerCase(Locale.ROOT);
-            this.tags.computeIfAbsent(tagKey, ignored -> new BitSet(this.size)).set(index);
-         });
+   /**
+    * Builds at most {@code budgetNanos} of the name/tag/mod index, always processing at
+    * least one item when work remains. Returns true when any item was processed.
+    */
+   boolean advanceIndex(long budgetNanos) {
+      if (this.indexComplete) {
+         return false;
       }
 
-      this.nameTree = tree;
+      if (!this.indexStarted) {
+         this.indexStarted = true;
+         this.nameTree = Pinyin.newTreeSearcher();
+      }
+
+      long start = System.nanoTime();
+      boolean progressed = false;
+      while (this.indexProgress < this.size) {
+         int index = this.indexProgress;
+         this.indexItem(index);
+         this.indexProgress = index + 1;
+         progressed = true;
+         if (System.nanoTime() - start >= budgetNanos) {
+            break;
+         }
+      }
+
+      if (this.indexProgress >= this.size) {
+         this.indexComplete = true;
+      }
+
+      return progressed;
+   }
+
+   private void indexItem(int index) {
+      ItemStack stack = this.items.get(index);
+      if (stack == null || stack.isEmpty()) {
+         this.names[index] = "";
+         return;
+      }
+
+      ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
+      String id = key.toString().toLowerCase(Locale.ROOT);
+      String name = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
+      this.names[index] = name + "\n" + id;
+      if (this.nameTree != null) {
+         Pinyin.put(this.nameTree, name, index);
+      }
+
+      for (String modKey : this.modKeys(key.getNamespace())) {
+         this.mods.computeIfAbsent(modKey, ignored -> new BitSet(this.size)).set(index);
+      }
+
+      stack.getTags().forEach(tag -> {
+         String tagKey = tag.location().toString().toLowerCase(Locale.ROOT);
+         this.tags.computeIfAbsent(tagKey, ignored -> new BitSet(this.size)).set(index);
+      });
+   }
+
+   boolean indexComplete() {
+      return this.indexComplete;
+   }
+
+   int indexProgress() {
+      return this.indexProgress;
    }
 
    int size() {
@@ -122,7 +167,8 @@ final class SearchCorpus {
 
    private BitSet matchPlain(String term) {
       BitSet out = new BitSet(this.size);
-      for (int i = 0; i < this.size; i++) {
+      int limit = this.indexProgress;
+      for (int i = 0; i < limit; i++) {
          if (this.names[i].contains(term)) {
             out.set(i);
          }
@@ -136,44 +182,23 @@ final class SearchCorpus {
    }
 
    private BitSet matchTooltip(String term) {
+      if (!this.tooltipsStarted) {
+         this.advanceTooltips(0L);
+      }
       String[] tips = this.tooltips;
       if (tips == null) {
-         tips = this.buildTooltips();
-         this.tooltips = tips;
+         return new BitSet(this.size);
       }
 
+      int limit = this.tooltipProgress;
       BitSet out = new BitSet(this.size);
-      for (int i = 0; i < this.size; i++) {
+      for (int i = 0; i < limit; i++) {
          if (tips[i].contains(term)) {
             out.set(i);
          }
       }
 
       Object tree = this.tooltipTree;
-      if (tree == null && Pinyin.available()) {
-         tree = Pinyin.newTreeSearcher();
-         if (tree != null) {
-            for (int i = 0; i < this.size; i++) {
-               String tip = tips[i];
-               if (tip.isEmpty()) {
-                  continue;
-               }
-
-               if (tip.indexOf('\n') < 0) {
-                  Pinyin.put(tree, tip, i);
-               } else {
-                  for (String line : tip.split("\n")) {
-                     if (!line.isEmpty()) {
-                        Pinyin.put(tree, line, i);
-                     }
-                  }
-               }
-            }
-
-            this.tooltipTree = tree;
-         }
-      }
-
       if (tree != null) {
          Pinyin.search(tree, term, this.size, out::set);
       }
@@ -181,33 +206,82 @@ final class SearchCorpus {
       return out;
    }
 
-   private String[] buildTooltips() {
-      Minecraft mc = Minecraft.getInstance();
-      TooltipFlag flag = TooltipFlag.Default.NORMAL.asCreative();
-      String[] result = new String[this.size];
-      for (int i = 0; i < this.size; i++) {
-         ItemStack stack = this.items.get(i);
-         if (stack == null || stack.isEmpty()) {
-            result[i] = "";
-            continue;
-         }
-
-         StringBuilder sb = new StringBuilder();
-         for (Component line : stack.getTooltipLines(mc.player, flag)) {
-            String text = ChatFormatting.stripFormatting(line.getString()).trim().toLowerCase(Locale.ROOT);
-            if (!text.isEmpty()) {
-               if (sb.length() > 0) {
-                  sb.append('\n');
-               }
-
-               sb.append(text);
-            }
-         }
-
-         result[i] = sb.toString();
+   /**
+    * Builds at most {@code budgetNanos} of the lazy tooltip index, always making progress
+    * on at least one item when work remains. Returns true when any item was processed.
+    */
+   boolean advanceTooltips(long budgetNanos) {
+      if (this.tooltipsComplete) {
+         return false;
       }
 
-      return result;
+      if (!this.tooltipsStarted) {
+         this.tooltipsStarted = true;
+         this.tooltips = new String[this.size];
+         this.tooltipTree = Pinyin.available() ? Pinyin.newTreeSearcher() : null;
+      }
+
+      Minecraft mc = Minecraft.getInstance();
+      TooltipFlag flag = TooltipFlag.Default.NORMAL.asCreative();
+      long start = System.nanoTime();
+      boolean progressed = false;
+      while (this.tooltipProgress < this.size) {
+         int index = this.tooltipProgress++;
+         this.tooltips[index] = this.buildTooltip(this.items.get(index), mc, flag);
+         this.putTooltipPinyin(index);
+         progressed = true;
+         if (System.nanoTime() - start >= budgetNanos) {
+            break;
+         }
+      }
+
+      if (this.tooltipProgress >= this.size) {
+         this.tooltipsComplete = true;
+      }
+
+      return progressed;
+   }
+
+   boolean tooltipsComplete() {
+      return this.tooltipsComplete;
+   }
+
+   private String buildTooltip(@Nullable ItemStack stack, Minecraft mc, TooltipFlag flag) {
+      if (stack == null || stack.isEmpty()) {
+         return "";
+      }
+
+      StringBuilder sb = new StringBuilder();
+      for (Component line : stack.getTooltipLines(mc.player, flag)) {
+         String text = ChatFormatting.stripFormatting(line.getString()).trim().toLowerCase(Locale.ROOT);
+         if (!text.isEmpty()) {
+            if (sb.length() > 0) {
+               sb.append('\n');
+            }
+
+            sb.append(text);
+         }
+      }
+
+      return sb.toString();
+   }
+
+   private void putTooltipPinyin(int index) {
+      Object tree = this.tooltipTree;
+      String tip = this.tooltips[index];
+      if (tree == null || tip == null || tip.isEmpty()) {
+         return;
+      }
+
+      if (tip.indexOf('\n') < 0) {
+         Pinyin.put(tree, tip, index);
+      } else {
+         for (String line : tip.split("\n")) {
+            if (!line.isEmpty()) {
+               Pinyin.put(tree, line, index);
+            }
+         }
+      }
    }
 
    private Set<String> modKeys(String namespace) {

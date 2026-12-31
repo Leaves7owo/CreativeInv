@@ -26,8 +26,67 @@ public final class SearchEngine {
    private static String cachedQuery;
    @Nullable
    private static List<ItemStack> cachedResult;
+   private static boolean cachedTooltipQuery;
+   private static boolean cachedIndexQuery;
+   private static long cachedSourceSignature;
+   private static int generation;
+   private static final long INDEX_BUDGET_NANOS = 2_000_000L;
+   private static final long TOOLTIP_BUDGET_NANOS = 2_000_000L;
 
    private SearchEngine() {
+   }
+
+    /** Drops cached corpora and results; call after resource reloads or leaving a world. */
+   public static void invalidate() {
+       cachedSource = null;
+       cachedCorpus = null;
+        cachedQuery = null;
+        cachedResult = null;
+        cachedTooltipQuery = false;
+        cachedIndexQuery = false;
+        cachedSourceSignature = 0L;
+        generation++;
+   }
+
+   /** Increments whenever {@link #invalidate()} drops the cache. */
+   public static int generation() {
+      return generation;
+   }
+
+   /** True while the cached query still needs more tooltip-index work. */
+   public static boolean hasPendingWork() {
+      return cachedCorpus != null
+         && ((cachedTooltipQuery && !cachedCorpus.tooltipsComplete())
+               || (cachedIndexQuery && !cachedCorpus.indexComplete()));
+   }
+
+   /**
+    * Cheap guard for mods that mutate a tab's search collection in place: compares a
+    * size/identity signature against the cached corpus source. Call it periodically, not
+    * on every frame; {@link #invalidate()} forces the next filter to rebuild.
+    */
+   public static boolean sourceContentChanged(Collection<ItemStack> source) {
+      if (source == null) {
+         return cachedSource != null;
+      }
+      if (source != cachedSource || cachedCorpus == null) {
+         return true;
+      }
+      return signature(source) != cachedSourceSignature;
+   }
+
+   private static long signature(Collection<ItemStack> source) {
+      long hash = 0xcbf29ce484222325L;
+      hash = (hash ^ source.size()) * 0x100000001b3L;
+      for (ItemStack stack : source) {
+         hash ^= System.identityHashCode(stack);
+         hash *= 0x100000001b3L;
+         if (stack != null) {
+            hash ^= System.identityHashCode(stack.getItem());
+            hash *= 0x100000001b3L;
+         }
+      }
+      return hash;
    }
 
    private static boolean debugEnabled() {
@@ -50,7 +109,15 @@ public final class SearchEngine {
       }
 
       String normalized = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
-      if (source == cachedSource && cachedCorpus != null && cachedResult != null && normalized.equals(cachedQuery)) {
+      List<SearchQuery.Group> groups = SearchQuery.parse(normalized);
+      boolean tooltipQuery = SearchQuery.hasTooltipTerm(groups);
+      boolean indexQuery = SearchQuery.needsIndex(groups);
+      if (source == cachedSource
+         && cachedCorpus != null
+         && cachedResult != null
+         && normalized.equals(cachedQuery)
+         && !(tooltipQuery && !cachedCorpus.tooltipsComplete())
+         && !(indexQuery && !cachedCorpus.indexComplete())) {
          return cachedResult;
       }
 
@@ -58,12 +125,16 @@ public final class SearchEngine {
       boolean rebuilt = false;
       if (source != cachedSource || cachedCorpus == null) {
          long buildStart = System.nanoTime();
+         long signature = signature(source);
          List<ItemStack> snapshot = new ArrayList<>(source.size());
          snapshot.addAll(source);
          cachedCorpus = new SearchCorpus(snapshot);
          cachedSource = source;
+         cachedSourceSignature = signature;
          cachedQuery = null;
          cachedResult = null;
+         cachedTooltipQuery = false;
+         cachedIndexQuery = false;
          rebuilt = true;
          if (DEBUG) {
             LOGGER.info("[creativeinv/search] corpus built: {} items, {} ms", snapshot.size(), millis(buildStart));
@@ -71,7 +142,13 @@ public final class SearchEngine {
       }
 
       SearchCorpus corpus = cachedCorpus;
-      List<SearchQuery.Group> groups = SearchQuery.parse(normalized);
+      if (indexQuery && !corpus.indexComplete()) {
+         corpus.advanceIndex(INDEX_BUDGET_NANOS);
+      }
+      if (tooltipQuery && !corpus.tooltipsComplete()) {
+         corpus.advanceTooltips(TOOLTIP_BUDGET_NANOS);
+      }
+
       List<ItemStack> result;
       if (groups.isEmpty()) {
          result = List.copyOf(corpus.items());
@@ -94,6 +171,8 @@ public final class SearchEngine {
 
       cachedQuery = normalized;
       cachedResult = result;
+      cachedTooltipQuery = tooltipQuery;
+      cachedIndexQuery = indexQuery;
       if (DEBUG) {
          LOGGER.info(
             "[creativeinv/search] query '{}' -> {} items, {} ms{}",

@@ -299,16 +299,21 @@ public final class ThemeTextures {
             listening = true;
             reloadable.registerReloadListener((ResourceManagerReloadListener) manager -> {
                 if (RenderSystem.isOnRenderThread()) {
-                    releaseAll();
+                    reset();
                 } else {
-                    CACHE.clear();
-                    PREVIEWS.clear();
-                    FAILED_PREVIEWS.clear();
+                    // TextureManager.release must run on the render thread; the reload listener
+                    // can run on a worker thread. Defer the whole reset so the maps and the
+                    // registered DynamicTextures are only touched on the render thread.
+                    Minecraft.getInstance().execute(ThemeTextures::reset);
                 }
-                activeKey = null;
-                failedKey = null;
             });
         }
+    }
+
+    private static void reset() {
+        releaseAll();
+        activeKey = null;
+        failedKey = null;
     }
 
     private static int toAbgr(int argb) {

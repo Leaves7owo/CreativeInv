@@ -2,6 +2,7 @@ package dev.timeyea.creativeinv.client;
 
 import dev.timeyea.creativeinv.core.widget.popup.Popups;
 import dev.timeyea.creativeinv.menu.client.creative.CreativeConfig;
+import dev.timeyea.creativeinv.menu.client.creative.CreativeGroupsConfig;
 import dev.timeyea.creativeinv.menu.client.creative.CreativeSettingsPanel;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -27,6 +28,14 @@ public final class CreativeConfigScreen extends Screen {
     protected void init() {
         Popups.closeAll();
         this.panel.open();
+    }
+
+    @Override
+    public void removed() {
+        Popups.closeAll();
+        CreativeConfig.flush();
+        CreativeGroupsConfig.flush();
+        super.removed();
     }
 
     @Override

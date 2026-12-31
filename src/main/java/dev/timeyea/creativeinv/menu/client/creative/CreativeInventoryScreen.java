@@ -12,6 +12,7 @@ import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.CreativeAccess;
 import dev.timeyea.creativeinv.core.ModContext;
 import dev.timeyea.creativeinv.compat.ForgeCompat;
+import dev.timeyea.creativeinv.compat.ImBlockerFocus;
 import dev.timeyea.creativeinv.core.screen.reskin.ReskinDraw;
 import dev.timeyea.creativeinv.core.theme.Colors;
 import dev.timeyea.creativeinv.core.theme.GridStyle;
@@ -40,8 +41,8 @@ import java.util.Optional;
 import java.util.Set;
 import net.minecraft.SharedConstants;
 import net.minecraft.Util;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -73,6 +74,9 @@ import net.minecraftforge.client.gui.CreativeTabsScreenPage;
 import net.minecraftforge.common.CreativeModeTabRegistry;
 import net.minecraftforge.fml.ModList;
 import org.jetbrains.annotations.Nullable;
+import static dev.timeyea.creativeinv.menu.client.creative.CreativeRender.highlight;
+import static dev.timeyea.creativeinv.menu.client.creative.CreativeRender.name;
+import static dev.timeyea.creativeinv.menu.client.creative.CreativeRender.well;
 
 public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private static final int CELL = 18;
@@ -95,6 +99,10 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private static final int BOTTOM = 7;
    private static final int CHROME_H = 69;
    private static final int PARK = -4000;
+   private static final Component HOTBAR_LABEL = Component.translatable("creativeinv.menu.creative.hotbar");
+   private static final Component RECENT_LABEL = Component.translatable("creativeinv.menu.creative.recent");
+   private static final Component SETTINGS_LABEL = Component.translatable("creativeinv.sidebar.settings");
+   private static final Component SEARCH_HINT = Component.translatable("gui.recipebook.search_hint");
    @Nullable
    private static CreativeModeTab lastTab;
    private static final List<ItemStack> RECENT = new ArrayList<>();
@@ -138,8 +146,10 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private int binY;
    private final int[] armX = new int[4];
    private final int[] armY = new int[4];
+   private List<int[]> cachedArmorSpans = List.of();
    @Nullable
    private EditBox box;
+   private final ImBlockerFocus.Handle searchIme;
    private boolean opened;
    private boolean armed;
    private boolean swallowChar;
@@ -150,6 +160,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    @Nullable
    private CreativeModeTab dragTab;
    private List<CreativeModeTab> dragFrom = List.of();
+   private List<ModSidebarDrag.Row> dragRows = List.of();
+   private List<String> dragGroupOrder = List.of();
+   private int dragRowsVersion = -1;
    @Nullable
    private CreativeModeTab dragHome;
    @Nullable
@@ -160,7 +173,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    @Nullable
    private CreativeModeTab offered;
    private boolean taken;
-   private final List<CreativeInventoryScreen.Entry> entries = new ArrayList<>();
+   private final List<SidebarEntry> entries = new ArrayList<>();
+   private final Map<Component, Component> styledCaptions = new IdentityHashMap<>();
+   private int entriesVersion;
    private final Map<String, Component> groupLabels = new HashMap<>();
    private List<CreativeModeTab> listed = List.of();
    private List<CreativeModeTab> registryTabs = List.of();
@@ -181,6 +196,32 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    @Nullable
    private CreativeModeTab shownTab;
    private String shownQuery = "";
+   @Nullable
+   private Collection<ItemStack> filteredSource;
+   @Nullable
+   private String filteredQuery;
+   private int filteredGeneration = -1;
+   private int tabCheckTicks;
+   private int sourceCheckTicks;
+   private int layoutVersion;
+   private int placedLayoutVersion = -1;
+   private boolean placedInventoryTab;
+   @Nullable
+   private Inventory placedSlotInventory;
+   @Nullable
+   private Container placedSlotPicker;
+   @Nullable
+   private List<Slot> placedSlotList;
+   private int placedSlotCount = -1;
+   @Nullable
+   private Slot placedFirstSlot;
+   @Nullable
+   private Slot placedLastSlot;
+   @Nullable
+   private EditBox placedBox;
+   private int placedBoxColor = Integer.MIN_VALUE;
+   @Nullable
+   private SearchTextLayout searchTextLayout;
    private boolean rendering;
    private boolean widgetPass;
    private int frameX;
@@ -204,14 +245,63 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    public CreativeInventoryScreen(LocalPlayer player, FeatureFlagSet features, boolean operatorTab) {
       super(player, features, operatorTab);
+      this.searchIme = ImBlockerFocus.attach(new ImBlockerFocus.Target() {
+         @Override
+         public boolean isRenderable() {
+            return CreativeInventoryScreen.this.searchImeActive();
+         }
+
+         @Override
+         public double x() {
+            return CreativeInventoryScreen.this.leftPos + CreativeInventoryScreen.this.fieldX;
+         }
+
+         @Override
+         public double y() {
+            return CreativeInventoryScreen.this.topPos + 7;
+         }
+
+         @Override
+         public double width() {
+            return CreativeInventoryScreen.this.fieldW;
+         }
+
+         @Override
+         public double height() {
+            return 16.0;
+         }
+
+         @Override
+         public double caretX() {
+            CreativeInventoryScreen self = CreativeInventoryScreen.this;
+            double caret = 15.0;
+            if (self.box != null && self.font != null) {
+               caret += self.font.width(self.box.getValue());
+            }
+            return Math.max(0.0, Math.min(caret, self.fieldW - 4.0));
+         }
+
+         @Override
+         public double caretY() {
+            return 4.0;
+         }
+
+         @Override
+         public int fontHeight() {
+            return CreativeInventoryScreen.this.font != null ? CreativeInventoryScreen.this.font.lineHeight : 9;
+         }
+      });
    }
 
    @Override
    public void removed() {
+      this.searchIme.blur();
       this.cancelSidebarScrollDrag();
       this.rememberQuery();
       this.settings.close();
       Popups.closeAll();
+      CreativeConfig.flush();
+      CreativeGroupsConfig.flush();
       super.removed();
    }
 
@@ -291,6 +381,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
 
             this.listed = List.of();
+            this.filteredSource = null;
+            this.filteredQuery = null;
+            this.filteredGeneration = -1;
+            this.tabCheckTicks = 0;
+            this.sourceCheckTicks = 0;
             this.listTabs();
             if (this.dragTab == null) {
                this.reveal();
@@ -332,6 +427,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void measure() {
+      this.layoutVersion++;
       int sidebarWidth = CreativeConfig.sidebarWidth();
       CreativeLayout layout = CreativeLayout.compute(this.width, this.height,
             new CreativeLayout.Settings(CreativeConfig.cellSize(), sidebarWidth, CreativeConfig.sidebarCollapsed(),
@@ -363,6 +459,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.binY = layout.binY;
       System.arraycopy(layout.armX, 0, this.armX, 0, 4);
       System.arraycopy(layout.armY, 0, this.armY, 0, 4);
+      this.cachedArmorSpans = this.computeArmorSpans();
       this.imageWidth = layout.imageWidth;
       this.imageHeight = layout.imageHeight;
    }
@@ -372,6 +469,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (!shown.equals(this.listed)) {
          this.listed = shown;
          this.entries.clear();
+         this.styledCaptions.clear();
+         this.entriesVersion++;
          this.groupLabels.clear();
          List<CreativeModeTab> registryTabs = new ArrayList<>();
          List<String> registryIds = new ArrayList<>();
@@ -402,11 +501,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          this.registryTabIds = List.copyOf(registryIds);
 
          if (inventory != null) {
-            this.entries.add(new CreativeInventoryScreen.Entry(inventory, null, null, false));
+             this.entries.add(new SidebarEntry(inventory, null, null, false));
          }
 
          if (hotbars != null) {
-            this.entries.add(new CreativeInventoryScreen.Entry(hotbars, null, null, false));
+             this.entries.add(new SidebarEntry(hotbars, null, null, false));
          }
 
          Map<String, Component> defaultLabels = new LinkedHashMap<>();
@@ -446,7 +545,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
          this.sideH = 0;
 
-         for (CreativeInventoryScreen.Entry e : this.entries) {
+          for (SidebarEntry e : this.entries) {
             this.sideH = this.sideH + e.height();
          }
       }
@@ -460,20 +559,20 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (group.ungrouped()) {
          // The trailing bucket gathers single-tab mods. Its rows use the tab's own localized title
          // just like moved tabs and custom groups do; the mod display name can stay untranslated.
-         this.entries.add(new CreativeInventoryScreen.Entry(null, group.label(), group.id(), false));
+          this.entries.add(new SidebarEntry(null, group.label(), group.id(), false));
          for (ModCatalog.Tab member : members) {
-            this.entries.add(new CreativeInventoryScreen.Entry(member.tab(), member.label(), group.id(), true));
+             this.entries.add(new SidebarEntry(member.tab(), member.label(), group.id(), true));
          }
          return;
       }
       if (!group.custom() && members.size() == 1) {
          // A single-tab namespace group is one row: tab icon + localized tab title.
-         this.entries.add(new CreativeInventoryScreen.Entry(members.get(0).tab(), group.label(), group.id(), true));
+          this.entries.add(new SidebarEntry(members.get(0).tab(), group.label(), group.id(), true));
          return;
       }
-      this.entries.add(new CreativeInventoryScreen.Entry(null, group.label(), group.id(), false));
+       this.entries.add(new SidebarEntry(null, group.label(), group.id(), false));
       for (ModCatalog.Tab member : members) {
-         this.entries.add(new CreativeInventoryScreen.Entry(member.tab(), null, group.id(), false));
+          this.entries.add(new SidebarEntry(member.tab(), null, group.id(), false));
       }
    }
 
@@ -549,7 +648,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       CreativeModeTab tab = current();
       int y = 0;
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          if (e.tab() == tab) {
             if (y < this.sideTarget) {
                this.sideTarget = y;
@@ -694,6 +793,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (this.box != null) {
          this.box.setFocused(false);
       }
+      this.syncSearchIme();
 
       this.settings.open();
    }
@@ -706,6 +806,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (this.box != null) {
          this.box.setFocused(false);
       }
+      this.syncSearchIme();
       Popups.open(new ModManagePanel(
             Component.translatable("creativeinv.modmanage.title"),
             new ModManagePanel.Host() {
@@ -843,8 +944,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    public void containerTick() {
       super.containerTick();
       if (this.box != null) {
-         this.reapplyFilter();
-         this.listTabs();
+         this.tickFilter();
+         if (++this.tabCheckTicks >= 10) {
+            this.tabCheckTicks = 0;
+            this.listTabs();
+         }
       }
    }
 
@@ -955,7 +1059,19 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    private void placeSlots() {
       List<Slot> slots = ((ItemPickerMenu)this.menu).slots;
-      if (inventoryTab()) {
+      boolean inventoryMode = this.inventoryTab();
+      Inventory inventory = this.minecraft != null && this.minecraft.player != null ? this.minecraft.player.getInventory() : null;
+      Container picker = this.pickerContainer();
+      Slot first = slots.isEmpty() ? null : slots.get(0);
+      Slot last = slots.isEmpty() ? null : slots.get(slots.size() - 1);
+      if (this.placedLayoutVersion == this.layoutVersion && this.placedInventoryTab == inventoryMode
+            && this.placedSlotInventory == inventory && this.placedSlotPicker == picker
+            && this.placedSlotList == slots && this.placedSlotCount == slots.size()
+            && this.placedFirstSlot == first && this.placedLastSlot == last) {
+         return;
+      }
+
+      if (inventoryMode) {
          Slot bin = this.access().destroySlot();
 
          for (int i = 0; i < slots.size(); i++) {
@@ -973,9 +1089,6 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          }
       } else {
-         Inventory inventory = this.minecraft != null && this.minecraft.player != null ? this.minecraft.player.getInventory() : null;
-         Container picker = this.pickerContainer();
-
          for (int i = 0; i < slots.size(); i++) {
             Slot slot = slots.get(i);
             int hotbar = inventory != null && slot.container == inventory ? slot.getContainerSlot() : -1;
@@ -989,6 +1102,15 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          }
       }
+
+      this.placedLayoutVersion = this.layoutVersion;
+      this.placedInventoryTab = inventoryMode;
+      this.placedSlotInventory = inventory;
+      this.placedSlotPicker = picker;
+      this.placedSlotList = slots;
+      this.placedSlotCount = slots.size();
+      this.placedFirstSlot = first;
+      this.placedLastSlot = last;
    }
 
    @Nullable
@@ -1012,10 +1134,24 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
    private void placeBox() {
       if (this.box != null) {
-         this.box.setX(this.leftPos + this.fieldX + 15);
-         this.box.setY(this.topPos + 7 + 4);
-         this.box.setWidth(this.fieldW - 20);
-         this.box.setTextColor(CreativeInventoryScreen.Look.current().text());
+         int x = this.leftPos + this.fieldX + 15;
+         int y = this.topPos + 7 + 4;
+         int width = this.fieldW - 20;
+         if (this.box.getX() != x) {
+            this.box.setX(x);
+         }
+         if (this.box.getY() != y) {
+            this.box.setY(y);
+         }
+         if (this.box.getWidth() != width) {
+            this.box.setWidth(width);
+         }
+         int textColor = Look.current().text();
+         if (this.placedBox != this.box || this.placedBoxColor != textColor) {
+            this.box.setTextColor(textColor);
+            this.placedBox = this.box;
+            this.placedBoxColor = textColor;
+         }
       }
    }
 
@@ -1075,6 +1211,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             if (slot.hasItem()) {
                slot.set(ItemStack.EMPTY);
             }
+            move(slot, PARK, PARK);
          } else {
             if (slot.getItem() != stack) {
                slot.set(stack);
@@ -1146,14 +1283,29 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       return x >= this.fieldX && x < this.fieldX + this.fieldW && y >= 7 && y < 23;
    }
 
+   private boolean searchImeActive() {
+      return this.box != null
+            && this.armed
+            && !this.box.isVisible()
+            && !Popups.any()
+            && !this.settings.isOpen();
+   }
+
+   private void syncSearchIme() {
+      this.searchIme.sync(this.searchImeActive());
+   }
+
    private void startSearch() {
       this.armed = false;
+      this.searchIme.blur();
       this.select(CreativeModeTabs.searchTab());
+      this.syncSearchIme();
    }
 
    private void leaveSearch(boolean keepKeyboard) {
       this.select(fallback());
       this.armed = keepKeyboard;
+      this.syncSearchIme();
    }
 
    private void settle() {
@@ -1172,8 +1324,13 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          return;
       }
 
+      Collection<ItemStack> source = tab.getSearchTabDisplayItems();
+      String query = this.box.getValue();
       List<ItemStack> items = ((ItemPickerMenu)this.menu).items;
-      List<ItemStack> result = SearchEngine.filter(tab.getSearchTabDisplayItems(), this.box.getValue());
+      List<ItemStack> result = SearchEngine.filter(source, query);
+      this.filteredSource = source;
+      this.filteredQuery = query;
+      this.filteredGeneration = SearchEngine.generation();
       if (sameStacks(items, result)) {
          return;
       }
@@ -1181,6 +1338,39 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       items.clear();
       items.addAll(result);
       this.scrollRow = Mth.clamp(this.scrollRow, 0, this.maxScroll());
+   }
+
+   /**
+    * Runs the filter only when its inputs changed or the lazy tooltip pass still has
+    * work; the common idle tick therefore avoids a full result comparison.
+    */
+   private void tickFilter() {
+      if (this.box == null || this.minecraft == null || this.menu == null) {
+         return;
+      }
+
+      CreativeModeTab tab = current();
+      if (!tab.hasSearchBar()) {
+         return;
+      }
+
+      Collection<ItemStack> source = tab.getSearchTabDisplayItems();
+      String query = this.box.getValue();
+      if (++this.sourceCheckTicks >= 20) {
+         this.sourceCheckTicks = 0;
+         if (SearchEngine.sourceContentChanged(source)) {
+            SearchEngine.invalidate();
+         }
+      }
+      int generation = SearchEngine.generation();
+      if (source == this.filteredSource
+            && generation == this.filteredGeneration
+            && query.equals(this.filteredQuery)
+            && !SearchEngine.hasPendingWork()) {
+         return;
+      }
+
+      this.reapplyFilter();
    }
 
    private void rememberQuery() {
@@ -1271,16 +1461,22 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       boolean field = this.inField(x, y);
       if (!field) {
          this.armed = false;
+         this.syncSearchIme();
       }
 
       if (button == 0) {
          this.pressed = false;
          this.putBack();
          if (field) {
+            if (!this.box.isVisible()) {
+               this.startSearch();
+            }
             if (this.box.isVisible()) {
+               this.box.setFocused(true);
                this.box.mouseClicked(mouseX, mouseY, button);
             } else {
                this.armed = true;
+               this.syncSearchIme();
             }
 
             this.pressed = true;
@@ -1444,7 +1640,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       CreativeModeTab home = null;
       boolean passed = false;
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          CreativeModeTab other = e.tab();
          if (other != null && TabOrder.movable(other) && group != null && group.equals(groupOf(other))) {
             if (passed && home == null) {
@@ -1461,6 +1657,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.dragHome = this.dragBefore = home;
       this.dragLineY = -1;
       this.dragTurnMs = Util.getMillis();
+      this.rebuildDragRows();
    }
 
    private boolean explicitGroup(@Nullable String group) {
@@ -1475,16 +1672,10 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.dragLineY = -1;
       if (this.atList(mouseX) && group != null && !carriedId.isEmpty()) {
          int y = Mth.floor(mouseY) - this.topPos - 7 + Math.round(this.side.get());
-         List<ModSidebarDrag.Row> rows = new ArrayList<>(this.entries.size());
-         for (CreativeInventoryScreen.Entry e : this.entries) {
-            CreativeModeTab tab = e.tab();
-            rows.add(new ModSidebarDrag.Row(e.group(), tab == null ? null : TabOrder.id(tab), e.height()));
+         if (this.dragRowsVersion != this.entriesVersion) {
+            this.rebuildDragRows();
          }
-         List<String> groupOrder = new ArrayList<>(this.dragFrom.size());
-         for (CreativeModeTab other : this.dragFrom) {
-            groupOrder.add(TabOrder.id(other));
-         }
-         ModSidebarDrag.Drop target = ModSidebarDrag.locate(rows, group, carriedId, groupOrder, y);
+         ModSidebarDrag.Drop target = ModSidebarDrag.locate(this.dragRows, group, carriedId, this.dragGroupOrder, y);
          if (target.changed()) {
             this.dragLineY = target.contentLineY();
             if (target.beforeTabId() != null) {
@@ -1499,6 +1690,21 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          }
       }
+   }
+
+   private void rebuildDragRows() {
+      List<ModSidebarDrag.Row> rows = new ArrayList<>(this.entries.size());
+       for (SidebarEntry e : this.entries) {
+         CreativeModeTab tab = e.tab();
+         rows.add(new ModSidebarDrag.Row(e.group(), tab == null ? null : TabOrder.id(tab), e.height()));
+      }
+      List<String> groupOrder = new ArrayList<>(this.dragFrom.size());
+      for (CreativeModeTab other : this.dragFrom) {
+         groupOrder.add(TabOrder.id(other));
+      }
+      this.dragRows = rows;
+      this.dragGroupOrder = groupOrder;
+      this.dragRowsVersion = this.entriesVersion;
    }
 
    private boolean drop(CreativeModeTab carried, double mouseX, double mouseY) {
@@ -1540,6 +1746,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.pressTab = null;
       this.dragTab = null;
       this.dragFrom = List.of();
+      this.dragRows = List.of();
+      this.dragGroupOrder = List.of();
+      this.dragRowsVersion = -1;
       this.dragBefore = null;
       this.dragLineY = -1;
    }
@@ -1614,7 +1823,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (group == null) {
          return false;
       }
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          CreativeModeTab other = e.tab();
          if (other != null && other != tab && TabOrder.movable(other) && group.equals(groupOf(other))) {
             return true;
@@ -1635,7 +1844,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          return null;
       }
       int ry = 7 - Math.round(this.side.get());
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          int h = e.height();
          if (y >= ry && y < ry + h) {
             return e.group();
@@ -1742,6 +1951,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          } else if (this.armed) {
             if (key == 256) {
                this.armed = false;
+               this.syncSearchIme();
                return true;
             } else if (key == 265 || key == 264) {
                if (key == 265 && SearchHistory.size() > 0) {
@@ -1760,7 +1970,11 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                return true;
          }
       } else if (this.minecraft != null && this.minecraft.options.keyChat.matches(key, scan)) {
-         this.armed = true;
+         this.startSearch();
+         if (!this.box.isVisible()) {
+            this.armed = true;
+            this.syncSearchIme();
+         }
          this.swallowChar = true;
          return true;
       } else {
@@ -1855,7 +2069,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    private int rowTop(CreativeModeTab tab) {
       int ry = 7 - Math.round(this.side.get());
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          if (e.tab() == tab) {
             break;
          }
@@ -1874,7 +2088,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
       int ry = 7 - Math.round(this.side.get());
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          int h = e.height();
          if (y >= ry && y < ry + h) {
             return e.tab();
@@ -1891,6 +2105,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          super.render(g, mouseX, mouseY, partialTick);
       } else {
          boolean covered = Popups.any() || this.settings.isOpen();
+         this.syncSearchIme();
          int pointX = covered ? -1 : mouseX;
          int pointY = covered ? -1 : mouseY;
          this.sync(pointX, pointY);
@@ -1960,7 +2175,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void paint(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-      CreativeInventoryScreen.Look look = CreativeInventoryScreen.Look.current();
+       Look look = Look.current();
       CreativeModeTab tab = current();
       int x = this.leftPos;
       int y = this.topPos;
@@ -1983,17 +2198,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       this.dock(g, look, tab, mouseX, mouseY);
    }
 
-   private static Component name(CreativeModeTab tab) {
-      if (tab.getType() == Type.INVENTORY) {
-         return Component.translatable("container.inventory");
-      }
-      // Some mods style their tab titles (for example "§lMT ..." makes the whole
-      // title bold). Strip formatting so every sidebar/header label uses the same
-      // weight and colour as the theme dictates.
-      return Component.literal(ChatFormatting.stripFormatting(tab.getDisplayName().getString()));
-   }
-
-   private void sidebar(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab open, int mouseX, int mouseY) {
+   private void sidebar(GuiGraphics g, Look look, CreativeModeTab open, int mouseX, int mouseY) {
       Theme t = Theme.current();
       Palette p = t.palette();
       int x = this.leftPos + 6;
@@ -2006,7 +2211,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       if (held != null) {
          boolean there = false;
 
-         for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
             there |= e.tab() == held;
          }
 
@@ -2040,11 +2245,14 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       UiDraw.scissor(g, x, top, this.sideW, viewH);
       int chosen = -1;
       int at = 0;
+      String firstGroupId = null;
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
-         if (e.tab() == open) {
+       for (SidebarEntry e : this.entries) {
+         if (firstGroupId == null && e.group() != null) {
+            firstGroupId = e.group();
+         }
+         if (chosen < 0 && e.tab() == open) {
             chosen = at;
-            break;
          }
 
          at += e.height();
@@ -2073,16 +2281,8 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
 
       this.marked = chosen >= 0;
       int ry = top - offset;
-      String firstGroupId = null;
 
-      for (CreativeInventoryScreen.Entry e : this.entries) {
-         if (e.group() != null) {
-            firstGroupId = e.group();
-            break;
-         }
-      }
-
-      for (CreativeInventoryScreen.Entry e : this.entries) {
+       for (SidebarEntry e : this.entries) {
          int h = e.height();
          if (ry + h > top && ry < top + viewH) {
             CreativeModeTab tab = e.tab();
@@ -2095,7 +2295,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                       int captionX = x + 4;
                       int captionY = ry + 4;
                       int captionRight = x + this.sideW - 4;
-                      Component caption = GroupHeaderStyle.display(e.caption());
+                      Component caption = this.styledCaptions.computeIfAbsent(e.caption(), GroupHeaderStyle::display);
                       int captionWidth = this.font.width(caption);
                       boolean captionFits = GroupHeaderLayout.fits(captionWidth, captionRoom);
                       g.drawString(this.font,
@@ -2135,7 +2335,15 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                      this.tip = tab;
                   }
                } else {
-                  Component label = e.modRow() && e.caption() != null ? e.caption() : name(tab);
+                  Component label;
+                  Component page;
+                  if (e.modRow() && e.caption() != null) {
+                     label = e.caption();
+                     page = hov ? name(tab) : null;
+                  } else {
+                     label = name(tab);
+                     page = label;
+                  }
                   int room = this.sideW - 27;
                   g.drawString(
                       this.font,
@@ -2145,11 +2353,9 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
                       source ? p.accentInk() : !sel && !hov ? look.muted() : look.text(),
                       look.shadow()
                   );
-                  if (hov) {
-                     Component page = name(tab);
-                     if (!label.getString().equals(page.getString()) || this.font.width(label) > room) {
-                        this.tip = tab;
-                     }
+                  if (hov && (this.font.width(label) > room
+                        || (page != label && !label.getString().equals(page.getString())))) {
+                     this.tip = tab;
                   }
                }
             }
@@ -2216,18 +2422,18 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       Icons.draw(g, Icon.SETTINGS, x + 6, sidebarFooterTop + 4, 12, settingsHover ? look.text() : look.muted());
       if (this.sideCollapsed) {
          if (settingsHover) {
-            this.extraTip = Component.translatable("creativeinv.sidebar.settings");
+            this.extraTip = SETTINGS_LABEL;
          }
       } else {
          int settingsRoom = this.sideW - 27;
          g.drawString(this.font,
-               UiDraw.truncate(Component.translatable("creativeinv.sidebar.settings"), settingsRoom),
+               UiDraw.truncate(SETTINGS_LABEL, settingsRoom),
                x + 23, UiDraw.textY(sidebarFooterTop, footer.height()), settingsHover ? look.text() : look.muted(), look.shadow());
       }
 
    }
 
-   private void header(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab, int mouseX, int mouseY, float partialTick) {
+   private void header(GuiGraphics g, Look look, CreativeModeTab tab, int mouseX, int mouseY, float partialTick) {
       EditBox field = this.box;
       if (field != null) {
          int x = this.leftPos;
@@ -2286,7 +2492,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
             }
          } else {
             g.drawString(
-               this.font, UiDraw.truncate(Component.translatable("gui.recipebook.search_hint"), this.fieldW - 20), fx + 15, textY, look.muted(), look.shadow()
+               this.font, UiDraw.truncate(SEARCH_HINT, this.fieldW - 20), fx + 15, textY, look.muted(), look.shadow()
             );
          }
       }
@@ -2298,7 +2504,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          return;
       }
 
-      CreativeInventoryScreen.Look look = CreativeInventoryScreen.Look.current();
+       Look look = Look.current();
       int fx = this.leftPos + this.fieldX;
       int fy = this.topPos + 7;
       boolean focused = field.isFocused();
@@ -2313,28 +2519,54 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
 
       Icons.draw(g, Icon.SEARCH, fx + 4, fy + 4, 8, focused ? look.text() : look.dim());
-      String value = field.getValue();
-      int displayPos = Math.max(0, Math.min(CreativeAccess.editBoxDisplayPos(field), value.length()));
-      String shown = this.font.plainSubstrByWidth(value.substring(displayPos), field.getInnerWidth());
-      int shownLen = shown.length();
-      int cursor = field.getCursorPosition();
-      int highlight = CreativeAccess.editBoxHighlightPos(field);
-      int selStart = Math.max(0, Math.min(Math.min(cursor, highlight) - displayPos, shownLen));
-      int selEnd = Math.max(0, Math.min(Math.max(cursor, highlight) - displayPos, shownLen));
-      int bx = field.getX();
-      int by = field.getY();
-      if (selEnd > selStart) {
-         int x1 = bx + this.font.width(shown.substring(0, selStart));
-         int x2 = bx + this.font.width(shown.substring(0, selEnd));
+      SearchTextLayout layout = this.searchTextLayout(field);
+      int bx = layout.x();
+      int by = layout.y();
+      if (layout.selEnd() > layout.selStart()) {
+         int x1 = bx + layout.selX1();
+         int x2 = bx + layout.selX2();
          g.fill(RenderType.guiTextHighlight(), x1, by - 1, x2, by + 10, -16776961);
       }
 
-      g.drawString(this.font, shown, bx, by, look.text(), false);
+      g.drawString(this.font, layout.shown(), bx, by, look.text(), false);
       if (focused && Util.getMillis() / 300L % 2L == 0L) {
-         int caret = Math.max(0, Math.min(cursor - displayPos, shownLen));
-         int cx = bx + this.font.width(shown.substring(0, caret));
+         int cx = bx + layout.caretX();
          g.fill(cx, by - 1, cx + 1, by + 10, -3092272);
       }
+   }
+
+   private SearchTextLayout searchTextLayout(EditBox field) {
+      String value = field.getValue();
+      int displayPos = Math.max(0, Math.min(CreativeAccess.editBoxDisplayPos(field), value.length()));
+      int innerWidth = field.getInnerWidth();
+      int x = field.getX();
+      int y = field.getY();
+      int cursor = field.getCursorPosition();
+      int highlight = CreativeAccess.editBoxHighlightPos(field);
+      SearchTextLayout cached = this.searchTextLayout;
+      if (cached != null && cached.font() == this.font && cached.x() == x && cached.y() == y
+            && cached.innerWidth() == innerWidth && cached.displayPos() == displayPos
+            && cached.cursor() == cursor && cached.highlight() == highlight
+            && cached.value().equals(value)) {
+         return cached;
+      }
+
+      String shown = this.font.plainSubstrByWidth(value.substring(displayPos), innerWidth);
+      int shownLen = shown.length();
+      int selStart = Math.max(0, Math.min(Math.min(cursor, highlight) - displayPos, shownLen));
+      int selEnd = Math.max(0, Math.min(Math.max(cursor, highlight) - displayPos, shownLen));
+      int selX1 = this.font.width(shown.substring(0, selStart));
+      int selX2 = this.font.width(shown.substring(0, selEnd));
+      int caret = Math.max(0, Math.min(cursor - displayPos, shownLen));
+      int caretX = this.font.width(shown.substring(0, caret));
+      SearchTextLayout layout = new SearchTextLayout(value, displayPos, cursor, highlight, innerWidth,
+            x, y, this.font, shown, selStart, selEnd, selX1, selX2, caretX);
+      this.searchTextLayout = layout;
+      return layout;
+   }
+
+   private record SearchTextLayout(String value, int displayPos, int cursor, int highlight, int innerWidth,
+         int x, int y, Font font, String shown, int selStart, int selEnd, int selX1, int selX2, int caretX) {
    }
 
    @Nullable
@@ -2350,42 +2582,6 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          }
       };
    }
-
-    private static void well(GuiGraphics g, int x, int y) {
-       well(g, x, y, false);
-    }
-
-    private static void well(GuiGraphics g, int x, int y, boolean alternate) {
-       ReskinDraw.containerSlot(g, x, y, alternate);
-    }
-
-    private static void well(GuiGraphics g, int x, int y, float scale, boolean alternate) {
-       if (scale == 1.0F) {
-          well(g, x, y, alternate);
-       } else {
-          g.pose().pushPose();
-          g.pose().translate((float)x, (float)y, 0.0F);
-          g.pose().scale(scale, scale, 1.0F);
-          well(g, 0, 0, alternate);
-          g.pose().popPose();
-       }
-    }
-
-    /** Draws the themed hover fill; bordered styles keep their 1px slot frame visible. */
-    private static void highlight(GuiGraphics g, int x, int y, int cell, GridStyle style) {
-       SlotHighlight.Box box = SlotHighlight.highlightBox(style);
-       int color = Theme.current().slots().highlight();
-       if (cell == SlotHighlight.SLOT) {
-          g.fill(x + box.x(), y + box.y(), x + box.x() + box.width(), y + box.y() + box.height(), color);
-       } else {
-          float scale = cell / (float)SlotHighlight.SLOT;
-          g.pose().pushPose();
-          g.pose().translate((float)x, (float)y, 0.0F);
-          g.pose().scale(scale, scale, 1.0F);
-          g.fill(box.x(), box.y(), box.x() + box.width(), box.y() + box.height(), color);
-          g.pose().popPose();
-       }
-    }
 
     private void item(ItemStack stack, int cellX, int cellY) {
       if (!stack.isEmpty()) {
@@ -2461,7 +2657,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private void inventory(GuiGraphics g, CreativeInventoryScreen.Look look, int mouseX, int mouseY) {
+   private void inventory(GuiGraphics g, Look look, int mouseX, int mouseY) {
       int x = this.leftPos;
       int y = this.topPos;
       boolean checker = Theme.current().gridStyle() == GridStyle.CHECKER;
@@ -2495,7 +2691,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          }
 
          if (solid) {
-            for (int[] span : this.armorSpans()) {
+            for (int[] span : this.cachedArmorSpans) {
                ReskinDraw.solidBlockEdges(g, x + span[0], y + span[1], span[2], span[3]);
             }
             ReskinDraw.solidBlockEdges(g, x + this.offX, y + this.offY, 18, 18);
@@ -2530,7 +2726,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    /** Contiguous armor-slot blocks in screen-local coordinates, used by outlines and solid edges. */
-   private List<int[]> armorSpans() {
+   private List<int[]> computeArmorSpans() {
       List<int[]> spans = new ArrayList<>(4);
       boolean sameRow = true;
       for (int i = 1; i < 4; i++) {
@@ -2560,12 +2756,12 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
    }
 
    private void outlineArmor(GuiGraphics g, int x, int y, int border) {
-      for (int[] span : this.armorSpans()) {
+      for (int[] span : this.cachedArmorSpans) {
          UiDraw.outline(g, x + span[0] - 1, y + span[1] - 1, span[2] + 2, span[3] + 2, border, 0);
       }
    }
 
-    private void dock(GuiGraphics g, CreativeInventoryScreen.Look look, CreativeModeTab tab, int mouseX, int mouseY) {
+   private void dock(GuiGraphics g, Look look, CreativeModeTab tab, int mouseX, int mouseY) {
       boolean inventory = tab.getType() == Type.INVENTORY;
       int x = this.leftPos;
       int y = this.topPos + this.hotbarY;
@@ -2573,7 +2769,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       boolean checker = Theme.current().gridStyle() == GridStyle.CHECKER;
       int border = Theme.current().slots().border();
       int hotbarHover = inventory ? -1 : SlotHighlight.hotbarColumn(mouseX, mouseY, hx, y);
-      g.drawString(this.font, Component.translatable("creativeinv.menu.creative.hotbar"), hx, y - 11, look.dim(), look.shadow());
+      g.drawString(this.font, HOTBAR_LABEL, hx, y - 11, look.dim(), look.shadow());
       g.drawManaged(() -> {
          if (checker) {
             UiDraw.outline(g, hx - 1, y - 1, 9 * 18 + 2, 20, border, 0);
@@ -2591,7 +2787,7 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
          }
       });
       if (this.recentN > 0 && !inventory) {
-         g.drawString(this.font, Component.translatable("creativeinv.menu.creative.recent"), x + this.recentX, y - 11, look.dim(), look.shadow());
+         g.drawString(this.font, RECENT_LABEL, x + this.recentX, y - 11, look.dim(), look.shadow());
          g.drawManaged(() -> {
             if (checker) {
                UiDraw.outline(g, x + this.recentX - 1, y - 1, this.recentN * 18 + 2, 20, border, 0);
@@ -2618,17 +2814,4 @@ public final class CreativeInventoryScreen extends CreativeModeInventoryScreen {
       }
    }
 
-   private record Entry(@Nullable CreativeModeTab tab, @Nullable Component caption, @Nullable String group, boolean modRow) {
-      int height() {
-         return this.tab == null ? 14 : 20;
-      }
-   }
-
-   private record Look(boolean vanilla, boolean shadow, int text, int muted, int dim, int rule) {
-      static CreativeInventoryScreen.Look current() {
-         Theme t = Theme.current();
-         Palette p = t.palette();
-         return new CreativeInventoryScreen.Look(t.isVanilla(), t.textShadow(), p.text(), p.textMuted(), p.textDim(), p.border());
-      }
-   }
 }
