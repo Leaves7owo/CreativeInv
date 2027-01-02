@@ -2,8 +2,6 @@ package dev.timeyea.creativeinv.menu.client.creative;
 
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
-import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
-import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.gfx.ThemeTextures;
 import dev.timeyea.creativeinv.core.theme.GridStyle;
@@ -15,7 +13,6 @@ import dev.timeyea.creativeinv.core.theme.Theme;
 import dev.timeyea.creativeinv.core.theme.ThemePreset;
 import dev.timeyea.creativeinv.core.theme.ThemeTextureDefaults;
 import dev.timeyea.creativeinv.core.widget.UiSounds;
-import dev.timeyea.creativeinv.core.widget.popup.Popup;
 import dev.timeyea.creativeinv.core.widget.popup.Popups;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,7 +35,7 @@ import org.jetbrains.annotations.Nullable;
  * the list and integer-scaled whole-tile previews, so subtle patterns can be
  * compared without fractional sampling or cropped tiles.</p>
  */
-public final class ChoicePicker implements Popup {
+public final class ChoicePicker extends AbstractScrollPopup {
     @FunctionalInterface
     public interface Preview {
         void draw(GuiGraphics g, int x, int y, int w, int h, int scale, Theme theme);
@@ -60,19 +57,10 @@ public final class ChoicePicker implements Popup {
     private final List<Option> options;
     private final Consumer<String> onPick;
     private final Spec spec;
-    private final int x;
-    private final int y;
-    private final int w;
-    private final int h;
-    private final int listTop;
-    private final int listBottom;
-    private final int footerY;
-    private final int contentHeight;
-    private final int detailX;
-    private final int detailY;
-    private final int detailW;
-    private final int detailH;
-    private int scroll;
+    private int detailX;
+    private int detailY;
+    private int detailW;
+    private int detailH;
     private int selected;
 
     public ChoicePicker(Component title, List<Option> options, String selectedId, @Nullable Consumer<String> onPick) {
@@ -88,10 +76,23 @@ public final class ChoicePicker implements Popup {
         Minecraft mc = Minecraft.getInstance();
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
+        this.contentHeight = this.options.size() * spec.rowH();
+        this.measure(sw, sh);
+        int current = 0;
+        for (int i = 0; i < this.options.size(); i++) {
+            if (this.options.get(i).id().equals(selectedId)) {
+                current = i;
+                break;
+            }
+        }
+        this.selected = current;
+        this.ensureVisible();
+    }
+
+    private void measure(int sw, int sh) {
         this.w = Math.min(spec.maxW(), sw - 24);
         this.detailW = spec.detail() ? TexturePreviewGeometry.detailWidth(this.w - PAD * 2) : 0;
         this.detailH = this.detailW > 0 ? TexturePreviewGeometry.detailHeight() : 0;
-        this.contentHeight = this.options.size() * spec.rowH();
         int detailBlock = this.detailH > 0 ? this.detailH + 7 : 0;
         int maxH = Math.max(96, Math.min(spec.maxPanelH(), sh - 24));
         int wanted = HEAD_H + detailBlock + this.contentHeight + FOOT_H + 8;
@@ -103,14 +104,12 @@ public final class ChoicePicker implements Popup {
         this.listTop = this.y + HEAD_H + detailBlock;
         this.footerY = this.y + this.h - FOOT_H;
         this.listBottom = this.footerY - 2;
-        int current = 0;
-        for (int i = 0; i < this.options.size(); i++) {
-            if (this.options.get(i).id().equals(selectedId)) {
-                current = i;
-                break;
-            }
-        }
-        this.selected = current;
+    }
+
+    @Override
+    public void onResized(int scaledWidth, int scaledHeight) {
+        this.measure(scaledWidth, scaledHeight);
+        this.clampScroll();
         this.ensureVisible();
     }
 
@@ -195,30 +194,12 @@ public final class ChoicePicker implements Popup {
         ThemeTextures.preview(g, pattern, palette, x, y, w, h, scale);
     }
 
-    private int viewHeight() {
-        return Math.max(0, this.listBottom - this.listTop);
-    }
-
-    private int maxScroll() {
-        return Math.max(0, this.contentHeight - this.viewHeight());
-    }
-
-    private void clampScroll() {
-        this.scroll = Math.max(0, Math.min(this.maxScroll(), this.scroll));
-    }
-
     private void ensureVisible() {
         if (this.selected < 0 || this.selected >= this.options.size()) {
             return;
         }
         int top = this.selected * this.spec.rowH();
-        int bottom = top + this.spec.rowH();
-        if (top < this.scroll) {
-            this.scroll = top;
-        } else if (bottom > this.scroll + this.viewHeight()) {
-            this.scroll = bottom - this.viewHeight();
-        }
-        this.clampScroll();
+        this.ensureRowVisible(top, top + this.spec.rowH());
     }
 
     private int optionAt(double mouseX, double mouseY) {
@@ -254,14 +235,8 @@ public final class ChoicePicker implements Popup {
         Theme active = Theme.current();
         Palette chrome = active.palette();
         Font font = UiDraw.font();
-        if (active.isVanilla()) {
-            g.fill(this.x, this.y, this.x + this.w, this.y + this.h, chrome.bg());
-            UiDraw.outline(g, this.x, this.y, this.w, this.h, chrome.borderStrong(), 0);
-         } else {
-            UiDraw.popupPlate(g, this.x, this.y, this.w, this.h, chrome.surface(), chrome.borderStrong(), 0.6F, 1.0F);
-         }
-         UiDraw.panelTexture(g, this.x, this.y, this.w, this.h, 1.0F);
-         g.drawString(font, UiDraw.truncate(this.title, this.w - 20), this.x + 10, this.y + 8,
+        this.drawChrome(g, active, chrome);
+        g.drawString(font, UiDraw.truncate(this.title, this.w - 20), this.x + 10, this.y + 8,
                 chrome.text(), active.textShadow());
         UiDraw.hline(g, this.x + 8, this.y + 22, this.w - 16, chrome.border());
 
@@ -280,17 +255,14 @@ public final class ChoicePicker implements Popup {
         }
         UiDraw.unscissor(g);
 
-        int max = this.maxScroll();
-        if (max > 0) {
-            int viewH = this.viewHeight();
-            int trackTop = this.listTop + ScrollbarPainter.TRACK_INSET;
-            int trackSize = Math.max(0, viewH - ScrollbarPainter.TRACK_INSET * 2);
-            ScrollbarGeometry.Thumb thumb = ScrollbarGeometry.thumbInTrack(trackTop, trackSize, viewH,
-                    this.contentHeight, this.scroll, ScrollbarPainter.MIN_THUMB);
-            ScrollbarPainter.draw(g, active, chrome, this.x + this.w - 4, thumb.y(), thumb.size(), false, false);
-        }
+        this.drawScrollbar(g, active, chrome);
         g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.pick.hint"), this.w - 20),
                 this.x + 10, this.footerY, chrome.textDim(), active.textShadow());
+    }
+
+    @Override
+    protected int scrollStep() {
+        return this.spec.rowH();
     }
 
     private void drawDetail(GuiGraphics g, Theme active, Palette p, int hovered) {
@@ -354,16 +326,6 @@ public final class ChoicePicker implements Popup {
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double scrollY) {
-        if (!this.contains(mouseX, mouseY)) {
-            return false;
-        }
-        this.scroll = Math.max(0, Math.min(this.maxScroll(),
-                this.scroll - (int)Math.round(scrollY * this.spec.rowH())));
-        return true;
-    }
-
-    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (keyCode == 256) {
             return false;
@@ -383,15 +345,5 @@ public final class ChoicePicker implements Popup {
             return true;
         }
         return false;
-    }
-
-    @Override
-    public boolean contains(double mouseX, double mouseY) {
-        return mouseX >= this.x && mouseX < this.x + this.w && mouseY >= this.y && mouseY < this.y + this.h;
-    }
-
-    @Override
-    public boolean isModal() {
-        return true;
     }
 }

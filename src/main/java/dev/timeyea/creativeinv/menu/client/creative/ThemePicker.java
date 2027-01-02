@@ -2,8 +2,6 @@ package dev.timeyea.creativeinv.menu.client.creative;
 
 import dev.timeyea.creativeinv.core.gfx.Icon;
 import dev.timeyea.creativeinv.core.gfx.Icons;
-import dev.timeyea.creativeinv.core.gfx.ScrollbarGeometry;
-import dev.timeyea.creativeinv.core.gfx.ScrollbarPainter;
 import dev.timeyea.creativeinv.core.gfx.UiDraw;
 import dev.timeyea.creativeinv.core.theme.Palette;
 import dev.timeyea.creativeinv.core.theme.Skin;
@@ -13,7 +11,6 @@ import dev.timeyea.creativeinv.core.theme.ThemeGroups;
 import dev.timeyea.creativeinv.core.theme.ThemePreset;
 import dev.timeyea.creativeinv.core.theme.ThemeSelection;
 import dev.timeyea.creativeinv.core.widget.UiSounds;
-import dev.timeyea.creativeinv.core.widget.popup.Popup;
 import dev.timeyea.creativeinv.core.widget.popup.Popups;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +30,7 @@ import org.jetbrains.annotations.Nullable;
  * The picker owns its geometry, scrolling and input handling, so any screen can
  * open it with {@code Popups.open(...)}.
  */
-public final class ThemePicker implements Popup {
+public final class ThemePicker extends AbstractScrollPopup {
     private static final int PANEL_MAX_W = 320;
     private static final int CARD_H = 46;
     private static final int CARD_GAP = 6;
@@ -61,18 +58,9 @@ public final class ThemePicker implements Popup {
     private final Runnable onChange;
     private final List<ThemePreset> presets = new ArrayList<>();
     private final List<Card> cards = new ArrayList<>();
-    private final int x;
-    private final int y;
-    private final int w;
-    private final int h;
-    private final int cardW;
-    private final int tabW;
-    private final int tabY;
-    private final int listTop;
-    private final int listBottom;
-    private final int footerY;
-    private int contentHeight;
-    private int scroll;
+    private int cardW;
+    private int tabW;
+    private int tabY;
     /** Keyboard/list cursor; -1 when the active tab has no focused card. */
     private int cursor;
     /** Index of the actually applied theme in the active tab, or -1. */
@@ -82,14 +70,17 @@ public final class ThemePicker implements Popup {
     public ThemePicker(@Nullable Runnable onChange) {
         this.onChange = onChange;
         Minecraft mc = Minecraft.getInstance();
-        int sw = mc.getWindow().getGuiScaledWidth();
-        int sh = mc.getWindow().getGuiScaledHeight();
-        this.w = Math.min(PANEL_MAX_W, sw - 24);
-        this.cardW = Math.max(40, (this.w - LIST_PAD * 2 - CARD_GAP) / 2);
-        this.tabW = Math.max(30, (this.w - LIST_PAD * 2 - TAB_GAP) / 2);
         ThemePreset current = ThemePreset.byId(CreativeConfig.theme());
         this.lightTab = ThemeGroups.isLight(current);
         this.rebuild();
+        this.measure(mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
+        this.ensureVisible();
+    }
+
+    private void measure(int sw, int sh) {
+        this.w = Math.min(PANEL_MAX_W, sw - 24);
+        this.cardW = Math.max(40, (this.w - LIST_PAD * 2 - CARD_GAP) / 2);
+        this.tabW = Math.max(30, (this.w - LIST_PAD * 2 - TAB_GAP) / 2);
         int maxH = Math.max(96, Math.min(380, sh - 24));
         int wanted = TITLE_H + TAB_H + TAB_BOTTOM_GAP + this.contentHeight + 4 + FOOT_H;
         this.h = Math.max(96, Math.min(maxH, wanted));
@@ -99,6 +90,12 @@ public final class ThemePicker implements Popup {
         this.listTop = this.tabY + TAB_H + TAB_BOTTOM_GAP;
         this.footerY = this.y + this.h - FOOT_H;
         this.listBottom = this.footerY - 2;
+    }
+
+    @Override
+    public void onResized(int scaledWidth, int scaledHeight) {
+        this.measure(scaledWidth, scaledHeight);
+        this.clampScroll();
         this.ensureVisible();
     }
 
@@ -153,30 +150,12 @@ public final class ThemePicker implements Popup {
         return -1;
     }
 
-    private int viewHeight() {
-        return Math.max(0, this.listBottom - this.listTop);
-    }
-
-    private int maxScroll() {
-        return Math.max(0, this.contentHeight - this.viewHeight());
-    }
-
-    private void clampScroll() {
-        this.scroll = Math.max(0, Math.min(this.maxScroll(), this.scroll));
-    }
-
     private void ensureVisible() {
         if (this.cursor < 0 || this.cursor >= this.cards.size()) {
             return;
         }
         int top = this.cards.get(this.cursor).top;
-        int bottom = top + CARD_H;
-        if (top < this.scroll) {
-            this.scroll = top;
-        } else if (bottom > this.scroll + this.viewHeight()) {
-            this.scroll = bottom - this.viewHeight();
-        }
-        this.clampScroll();
+        this.ensureRowVisible(top, top + CARD_H);
     }
 
     private int cardAt(double mouseX, double mouseY) {
@@ -218,15 +197,8 @@ public final class ThemePicker implements Popup {
         Theme active = Theme.current();
         Palette chrome = active.palette();
         Font font = UiDraw.font();
-        if (active.isVanilla()) {
-            g.fill(this.x, this.y, this.x + this.w, this.y + this.h, chrome.bg());
-            UiDraw.outline(g, this.x, this.y, this.w, this.h, chrome.borderStrong(), 0);
-         } else {
-            UiDraw.popupPlate(g, this.x, this.y, this.w, this.h, chrome.surface(), chrome.borderStrong(), 0.6F, 1.000F);
-         }
-         UiDraw.panelTexture(g, this.x, this.y, this.w, this.h, 1.0F);
-
-         g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.title"), this.w - 20),
+        this.drawChrome(g, active, chrome);
+        g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.title"), this.w - 20),
                 this.x + LIST_PAD, this.y + 8, chrome.text(), active.textShadow());
         UiDraw.hline(g, this.x + 8, this.y + 22, this.w - 16, chrome.border());
 
@@ -249,18 +221,15 @@ public final class ThemePicker implements Popup {
         }
         UiDraw.unscissor(g);
 
-        int max = this.maxScroll();
-        if (max > 0) {
-            int viewH = this.viewHeight();
-            int trackTop = this.listTop + ScrollbarPainter.TRACK_INSET;
-            int trackSize = Math.max(0, viewH - ScrollbarPainter.TRACK_INSET * 2);
-            ScrollbarGeometry.Thumb thumb = ScrollbarGeometry.thumbInTrack(trackTop, trackSize, viewH,
-                    this.contentHeight, this.scroll, ScrollbarPainter.MIN_THUMB);
-            ScrollbarPainter.draw(g, active, chrome, this.x + this.w - 4, thumb.y(), thumb.size(), false, false);
-        }
+        this.drawScrollbar(g, active, chrome);
 
         g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.config.theme.pick.hint"), this.w - 20),
                 this.x + LIST_PAD, this.footerY, chrome.textDim(), active.textShadow());
+    }
+
+    @Override
+    protected int scrollStep() {
+        return 32;
     }
 
     private void drawTab(GuiGraphics g, Font font, Theme active, Palette chrome, int tx, Component label,
@@ -347,15 +316,6 @@ public final class ThemePicker implements Popup {
     }
 
     @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double scrollY) {
-        if (!this.contains(mouseX, mouseY)) {
-            return false;
-        }
-        this.scroll = Math.max(0, Math.min(this.maxScroll(), this.scroll - (int)Math.round(scrollY * 32.0)));
-        return true;
-    }
-
-    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (keyCode == 256) {
             return false;
@@ -387,15 +347,5 @@ public final class ThemePicker implements Popup {
             return true;
         }
         return false;
-    }
-
-    @Override
-    public boolean contains(double mouseX, double mouseY) {
-        return mouseX >= this.x && mouseX < this.x + this.w && mouseY >= this.y && mouseY < this.y + this.h;
-    }
-
-    @Override
-    public boolean isModal() {
-        return true;
     }
 }

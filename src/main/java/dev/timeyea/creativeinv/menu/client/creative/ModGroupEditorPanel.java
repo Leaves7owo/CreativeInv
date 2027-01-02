@@ -12,7 +12,9 @@ import dev.timeyea.creativeinv.core.theme.Theme;
 import dev.timeyea.creativeinv.core.widget.UiSounds;
 import dev.timeyea.creativeinv.core.widget.popup.Popup;
 import dev.timeyea.creativeinv.core.widget.popup.Popups;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import net.minecraft.SharedConstants;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -25,17 +27,21 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Modal editor for one group. Every group name is editable, but name edits and "restore default
- * name" stay local until Done is clicked (closing with Esc discards them). Custom groups have a
- * delete action; default (namespace / ungrouped) groups have a reset action that returns foreign
- * tabs to their home group while keeping any custom name. Tabs that did not originate in the group
- * show a remove button. All persistent mutations go through {@link CreativeGroupsConfig} and are
- * reported through the two callbacks.
+ * Modal editor for one group (or, in creating mode, a not-yet-created group). Edits are staged on a
+ * fork of the shared {@link ModGroupDraft}: Done merges the fork back in one undoable step, while
+ * Esc or the close button discards the fork. Custom groups have a delete action; default
+ * (namespace / ungrouped) groups have a reset action that returns foreign tabs to their home group
+ * while keeping any custom name. Tabs that did not originate in the group show a remove button.
  */
 public final class ModGroupEditorPanel implements Popup {
    private final String groupId;
+   private final boolean creating;
+   private final ModGroupDraft draft;
+   private final ModGroupDraft work;
    private final ModManagePanel.Host host;
-   private final Runnable onRefresh;
+   private final Consumer<String> onRefresh;
+   private @Nullable ModCatalog.Group snapshot;
+   private boolean canResetTabs;
    private final GroupEditorLayout.Frame frame;
    private final int x;
    private final int y;
@@ -53,8 +59,31 @@ public final class ModGroupEditorPanel implements Popup {
    private boolean scrollDragging;
    private int scrollGrab;
 
-   public ModGroupEditorPanel(String groupId, ModManagePanel.Host host, Runnable onRefresh) {
-      this.groupId = groupId;
+   public ModGroupEditorPanel(ModGroupDraft draft, ModManagePanel.Host host, String groupId, Consumer<String> onRefresh) {
+      this(draft, host, groupId, null, false, onRefresh);
+   }
+
+   /** Opens the editor for a new group that is only created in the draft when Done is clicked. */
+   public ModGroupEditorPanel(ModGroupDraft draft, ModManagePanel.Host host, @Nullable List<String> tabs, Consumer<String> onRefresh) {
+      this(draft, host, null, tabs == null ? List.of() : tabs, true, onRefresh);
+   }
+
+   private ModGroupEditorPanel(
+         ModGroupDraft draft,
+         ModManagePanel.Host host,
+         @Nullable String groupId,
+         @Nullable List<String> tabs,
+         boolean creating,
+         Consumer<String> onRefresh) {
+      this.draft = draft;
+      this.work = draft.fork();
+      this.creating = creating;
+      if (creating) {
+         String fallbackName = Component.translatable("creativeinv.groupedit.default_name").getString();
+         this.groupId = this.work.createGroup(fallbackName, tabs == null ? List.of() : tabs);
+      } else {
+         this.groupId = groupId == null ? "" : groupId;
+      }
       this.host = host;
       this.onRefresh = onRefresh;
       Minecraft mc = Minecraft.getInstance();
@@ -70,6 +99,7 @@ public final class ModGroupEditorPanel implements Popup {
       this.rowX = this.frame.rowX();
       this.rowW = this.frame.rowW();
       ModGroupDef def = this.def();
+      this.snapshot = this.model().group(this.groupId);
       ModCatalog.Group group = this.group();
       if (def != null && def.name() != null) {
          this.field = new GroupNameField(def.name());
@@ -119,6 +149,7 @@ public final class ModGroupEditorPanel implements Popup {
             return Minecraft.getInstance().font.lineHeight;
          }
       });
+      this.canResetTabs = this.computeCanResetTabs();
    }
 
    private double caretXInField() {
@@ -131,11 +162,35 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private @Nullable ModGroupDef def() {
-      return ModGroupDefs.find(CreativeGroupsConfig.defs(), this.groupId);
+      return this.work.find(this.groupId);
+   }
+
+   private ModCatalog.Model model() {
+      return ModManagePanel.modelOf(this.work, this.host);
+   }
+
+   private List<String> groupTabIds() {
+      ModCatalog.Group group = this.snapshot != null ? this.snapshot : this.model().group(this.groupId);
+      List<String> out = new ArrayList<>();
+      if (group != null) {
+         for (ModCatalog.Tab tab : group.tabs()) {
+            if (tab.id() != null) {
+               out.add(tab.id());
+            }
+         }
+      }
+      return out;
+   }
+
+   private boolean computeCanResetTabs() {
+      return this.work.canResetGroupTabs(this.groupId, this.groupTabIds(), ModManagePanel.registryIds(this.host));
    }
 
    private @Nullable ModCatalog.Group group() {
-      return this.host.model().group(this.groupId);
+      if (this.snapshot == null) {
+         this.snapshot = this.model().group(this.groupId);
+      }
+      return this.snapshot;
    }
 
    private boolean isCustom() {
@@ -157,7 +212,7 @@ public final class ModGroupEditorPanel implements Popup {
 
    /** Default groups always show their natural name and, when typed text differs, a restore button. */
    private boolean showsDefaultHint() {
-      return !this.isCustom();
+      return !this.creating && !this.isCustom();
    }
 
    private boolean nameDiffersFromDefault() {
@@ -177,6 +232,9 @@ public final class ModGroupEditorPanel implements Popup {
    }
 
    private String defaultNameText() {
+      if (this.creating) {
+         return Component.translatable("creativeinv.groupedit.default_name").getString();
+      }
       ModCatalog.Group group = this.group();
       if (group != null) {
          return group.defaultLabel().getString();
@@ -298,7 +356,7 @@ public final class ModGroupEditorPanel implements Popup {
       return group == null ? List.of() : group.tabs();
    }
 
-   /** Applies pending name edits. Called only by Done; closing the popup discards them. */
+   /** Writes pending name edits into the working fork. Only Done merges the fork into the draft. */
    private void commitName() {
       String trimmed = this.field.text().trim();
       if (trimmed.isEmpty()) {
@@ -309,27 +367,34 @@ public final class ModGroupEditorPanel implements Popup {
       if (this.isCustom()) {
          String shown = group == null ? "" : group.label().getString();
          if (!trimmed.equals(shown)) {
-            CreativeGroupsConfig.rename(this.groupId, trimmed);
-            this.afterChange();
+            this.work.rename(this.groupId, trimmed);
          }
          return;
       }
       String natural = this.defaultNameText();
       if (trimmed.equals(natural)) {
          if (def != null && def.name() != null) {
-            CreativeGroupsConfig.revertName(this.groupId);
-            this.afterChange();
+            this.work.revertName(this.groupId);
          }
          return;
       }
       String shown = group == null ? null : group.label().getString();
       if (!trimmed.equals(shown)) {
-         CreativeGroupsConfig.rename(this.groupId, trimmed);
-         this.afterChange();
+         this.work.rename(this.groupId, trimmed);
       }
    }
 
-   /** Previews the default name; the override is removed only when Done is clicked. */
+   /** True when the name field holds an edit that differs from the stored name and has not been committed. */
+   private boolean unsavedName() {
+      String trimmed = this.field.text().trim();
+      if (trimmed.isEmpty()) {
+         return false;
+      }
+      ModCatalog.Group group = this.group();
+      return group != null && !trimmed.equals(group.label().getString());
+   }
+
+   /** Previews the default name in the field; Done writes the name back into the draft. */
    private void restoreName() {
       this.field.setValue(this.defaultNameText());
       this.viewStart = 0;
@@ -343,16 +408,23 @@ public final class ModGroupEditorPanel implements Popup {
          return;
       }
       this.commitName();
+      boolean changed = this.draft.adopt(this.work);
       UiSounds.click();
+      if (changed) {
+         this.onRefresh.accept(this.creating ? this.groupId : null);
+      }
       Popups.close(this);
    }
 
    private void afterChange() {
-      this.host.groupsChanged();
-      this.onRefresh.run();
+      this.snapshot = this.model().group(this.groupId);
+      this.canResetTabs = this.computeCanResetTabs();
    }
 
    private void delete() {
+      if (this.creating) {
+         return;
+      }
       if (!this.isCustom()) {
          this.resetGroup();
          return;
@@ -360,19 +432,22 @@ public final class ModGroupEditorPanel implements Popup {
       if (this.def() == null) {
          return;
       }
-      CreativeGroupsConfig.deleteGroup(this.groupId);
-      this.afterChange();
+      this.draft.deleteGroup(this.groupId);
+      this.onRefresh.accept(null);
       UiSounds.click();
       Popups.close(this);
    }
 
    /** Default groups cannot be deleted; reset drops explicit tabs and keeps a name override. */
    private void resetGroup() {
+      if (this.creating) {
+         return;
+      }
       ModGroupDef def = this.def();
       if (this.isCustom() || def == null || def.tabs().isEmpty()) {
          return;
       }
-      CreativeGroupsConfig.resetGroup(this.groupId);
+      this.work.resetGroup(this.groupId);
       this.afterChange();
       UiSounds.click();
       this.scroll = 0;
@@ -453,7 +528,8 @@ public final class ModGroupEditorPanel implements Popup {
       ModCatalog.Group group = this.group();
       ModGroupDef def = this.def();
       ModCatalog.Tab sourceTip = null;
-      g.drawString(font, UiDraw.truncate(Component.translatable("creativeinv.groupedit.title"), this.w - 40),
+      g.drawString(font, UiDraw.truncate(Component.translatable(this.creating
+                  ? "creativeinv.groupedit.new_title" : "creativeinv.groupedit.title"), this.w - 40),
             this.x + 10, this.y + 8, p.text(), shadow);
       boolean closeHover = new Rect(this.closeX(), this.y + 6, 12, 12).hit(mouseX, mouseY);
       if (closeHover) {
@@ -462,7 +538,16 @@ public final class ModGroupEditorPanel implements Popup {
       Icons.draw(g, Icon.CLOSE, this.closeX() + 2, this.y + 8, 8, closeHover ? p.text() : p.textMuted());
       UiDraw.hline(g, this.x + 8, this.y + 23, this.w - 16, p.border());
 
-      g.drawString(font, Component.translatable("creativeinv.groupedit.name"), this.x + 10, this.y + 27, p.textMuted(), shadow);
+      Component nameLabel = Component.translatable("creativeinv.groupedit.name");
+      g.drawString(font, nameLabel, this.x + 10, this.y + 27, p.textMuted(), shadow);
+      if (this.unsavedName()) {
+         int noteW = this.w - 20 - font.width(nameLabel) - 6;
+         if (noteW > 12) {
+            FormattedCharSequence note = UiDraw.truncate(
+                  Component.translatable("creativeinv.groupedit.unsaved_hint"), noteW);
+            g.drawString(font, note, this.x + this.w - 10 - font.width(note), this.y + 27, p.textDim(), shadow);
+         }
+      }
       int fieldX = this.x + 10;
       int fieldW = this.fieldW();
       int fieldH = 18;
@@ -558,15 +643,17 @@ public final class ModGroupEditorPanel implements Popup {
       }
 
       UiDraw.hline(g, this.x + 8, this.footerY - 1, this.w - 16, p.border());
-      Rect delete = this.deleteRect();
-      boolean deleteEnabled = this.isCustom() ? def != null : def != null && !def.tabs().isEmpty();
-      drawButton(g, font, delete, Component.translatable(this.isCustom()
-                  ? "creativeinv.groupedit.delete"
-                  : "creativeinv.groupedit.reset"),
-            delete.hit(mouseX, mouseY), deleteEnabled, p, t);
-      Rect resetTabs = this.resetTabsRect();
-      drawButton(g, font, resetTabs, Component.translatable("creativeinv.groupedit.reset_tabs"),
-            resetTabs.hit(mouseX, mouseY), this.host.canResetGroupTabOrder(this.groupId), p, t);
+      if (!this.creating) {
+         Rect delete = this.deleteRect();
+         boolean deleteEnabled = this.isCustom() ? def != null : def != null && !def.tabs().isEmpty();
+         drawButton(g, font, delete, Component.translatable(this.isCustom()
+                     ? "creativeinv.groupedit.delete"
+                     : "creativeinv.groupedit.reset"),
+               delete.hit(mouseX, mouseY), deleteEnabled, p, t);
+         Rect resetTabs = this.resetTabsRect();
+         drawButton(g, font, resetTabs, Component.translatable("creativeinv.groupedit.reset_tabs"),
+               resetTabs.hit(mouseX, mouseY), this.canResetTabs, p, t);
+      }
       Rect done = this.doneRect();
       drawButton(g, font, done, Component.translatable("creativeinv.groupedit.done"),
             done.hit(mouseX, mouseY), true, p, t);
@@ -581,7 +668,7 @@ public final class ModGroupEditorPanel implements Popup {
       if (groupId == null) {
          return Component.empty();
       }
-      ModCatalog.Group origin = this.host.model().group(groupId);
+      ModCatalog.Group origin = this.model().group(groupId);
       return origin != null ? origin.label() : Component.literal(groupId);
    }
 
@@ -624,14 +711,15 @@ public final class ModGroupEditorPanel implements Popup {
          this.restoreName();
          return true;
       }
-      if (this.deleteRect().hit(mouseX, mouseY)) {
+      if (!this.creating && this.deleteRect().hit(mouseX, mouseY)) {
          this.delete();
          return true;
       }
       Rect resetTabs = this.resetTabsRect();
-      if (resetTabs.w() > 0 && resetTabs.hit(mouseX, mouseY)) {
-         if (this.host.canResetGroupTabOrder(this.groupId)
-               && this.host.resetGroupTabOrder(this.groupId)) {
+      if (!this.creating && resetTabs.w() > 0 && resetTabs.hit(mouseX, mouseY)) {
+         if (this.canResetTabs
+               && this.work.resetGroupTabs(this.groupId, this.groupTabIds(),
+                     ModManagePanel.registryIds(this.host))) {
             UiSounds.tick();
             this.afterChange();
          }
@@ -663,7 +751,7 @@ public final class ModGroupEditorPanel implements Popup {
          if (this.memberRemoveRect(ry).hit(mouseX, mouseY)) {
             ModCatalog.Tab tab = members.get(i);
             if (tab.id() != null && this.isForeign(tab)) {
-               CreativeGroupsConfig.removeTab(this.groupId, tab.id());
+               this.work.removeTab(this.groupId, tab.id());
                this.afterChange();
                UiSounds.click();
             }
@@ -788,9 +876,10 @@ public final class ModGroupEditorPanel implements Popup {
       if (!SharedConstants.isAllowedChatCharacter(character)) {
          return false;
       }
-      int before = this.field.text().length();
+      String beforeText = this.field.text();
+      int beforeCursor = this.field.cursor();
       this.field.insert(String.valueOf(character), GroupNameField.MAX_LENGTH);
-      if (this.field.text().length() != before) {
+      if (!this.field.text().equals(beforeText) || this.field.cursor() != beforeCursor) {
          this.ime.caretMoved();
       }
       return true;

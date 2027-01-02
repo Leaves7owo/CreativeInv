@@ -18,8 +18,6 @@ public enum Ease {
          case IN_OUT_CUBIC -> x < 0.5F ? 4.0F * x * x * x : 1.0F - (float)Math.pow(-2.0F * x + 2.0F, 3.0) / 2.0F;
          case OUT_QUINT -> 1.0F - (float)Math.pow(1.0F - x, 5.0);
          case OUT_BACK -> {
-            float c1 = 1.70158F;
-            float c3 = 2.70158F;
             yield 1.0F + 2.70158F * (float)Math.pow(x - 1.0F, 3.0) + 1.70158F * (float)Math.pow(x - 1.0F, 2.0);
          }
          case OUT_EXPO -> x >= 1.0F ? 1.0F : 1.0F - (float)Math.pow(2.0, -10.0F * x);

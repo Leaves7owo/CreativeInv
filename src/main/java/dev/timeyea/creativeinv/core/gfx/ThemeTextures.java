@@ -48,6 +48,13 @@ public final class ThemeTextures {
     @Nullable
     private static String failedKey;
     private static boolean listening;
+    /** Fast path for repeated panel calls with the same theme within a frame. */
+    @Nullable
+    private static Theme lastTheme;
+    private static int lastRadius = Integer.MIN_VALUE;
+    private static boolean lastTextured;
+    @Nullable
+    private static TextureSet lastSet;
 
     private ThemeTextures() {
     }
@@ -147,10 +154,36 @@ public final class ThemeTextures {
         }
     }
 
-    @Nullable
-    private static TextureSet ensure(Theme theme) {
+   /** Builds the active theme's panel texture ahead of the first frame so it does not hitch there. */
+   public static void prewarm(Theme theme) {
+      ensure(theme);
+   }
+
+   @Nullable
+   private static TextureSet ensure(Theme theme) {
         SurfaceTexture surface = theme.texture();
+        int radius = theme.radius();
+        if (theme == lastTheme && radius == lastRadius) {
+            if (!lastTextured) {
+                return null;
+            }
+            if (lastSet != null && activeKey != null && CACHE.get(activeKey) == lastSet) {
+                return lastSet;
+            }
+            if (lastSet == null && activeKey != null && activeKey.equals(failedKey)) {
+                return null;
+            }
+        }
         if (!surface.textured()) {
+            if (activeKey != null) {
+                releaseAll();
+                activeKey = null;
+                failedKey = null;
+            }
+            lastTheme = theme;
+            lastRadius = radius;
+            lastTextured = false;
+            lastSet = null;
             return null;
         }
         listen();
@@ -160,7 +193,7 @@ public final class ThemeTextures {
                 + "_" + Integer.toHexString(p.surface())
                 + "_" + Integer.toHexString(p.border())
                 + "_" + Integer.toHexString(p.borderStrong())
-                + "_r" + theme.radius();
+                + "_r" + radius;
         if (activeKey == null || !activeKey.equals(key)) {
             releaseAll();
             activeKey = key;
@@ -168,20 +201,31 @@ public final class ThemeTextures {
         }
         TextureSet existing = CACHE.get(key);
         if (existing != null) {
+            remember(theme, radius, existing);
             return existing;
         }
         if (key.equals(failedKey)) {
+            remember(theme, radius, null);
             return null;
         }
         try {
             TextureSet built = build(theme, surface, p, key);
             CACHE.put(key, built);
+            remember(theme, radius, built);
             return built;
         } catch (Exception e) {
             failedKey = key;
+            remember(theme, radius, null);
             ModContext.LOGGER.warn("[CreativeInv] Could not build {} surface textures; falling back to flat colours: {}", surface.id(), e.toString());
             return null;
         }
+    }
+
+    private static void remember(Theme theme, int radius, @Nullable TextureSet set) {
+        lastTheme = theme;
+        lastRadius = radius;
+        lastTextured = true;
+        lastSet = set;
     }
 
     private static TextureSet build(Theme theme, SurfaceTexture surface, Palette palette, String key) {
@@ -314,6 +358,10 @@ public final class ThemeTextures {
         releaseAll();
         activeKey = null;
         failedKey = null;
+        lastTheme = null;
+        lastRadius = Integer.MIN_VALUE;
+        lastTextured = false;
+        lastSet = null;
     }
 
     private static int toAbgr(int argb) {

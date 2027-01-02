@@ -6,7 +6,27 @@ plugins {
     id 'maven-publish'
 }
 
-version = mod_version
+// Local build version: every successful `build` bumps the patch number (1.1.7 -> 1.1.8 ... up to
+// 1.1.99, then wraps to 1.1.7) so each locally built jar has a unique version. The last used
+// version lives in .local-version (git-ignored) and restart from mod_version when the base major.minor changes.
+def localVersionFile = file('.local-version')
+def baseParts = mod_version.tokenize('.')
+def localVersion = mod_version
+def bumpLocalVersion = false
+if (baseParts.size() == 3) {
+    def major = baseParts[0]
+    def minor = baseParts[1]
+    def basePatch = baseParts[2] as int
+    def lastStored = localVersionFile.exists() ? localVersionFile.text.trim() : ''
+    def lastParts = lastStored.tokenize('.')
+    boolean sameBase = lastParts.size() == 3 && lastParts[0] == major && lastParts[1] == minor
+    int lastPatch = sameBase ? (lastParts[2] as int) : basePatch
+    int nextPatch = sameBase ? (lastPatch >= 99 ? 7 : lastPatch + 1) : basePatch
+    localVersion = "${major}.${minor}.${nextPatch}"
+    bumpLocalVersion = true
+}
+
+version = localVersion
 group = "dev.timeyea.creativeinv"
 // Release artifact naming: <ModName>-<MinecraftVersion>-<Platform>-<ModVersion>.jar
 archivesBaseName = "${mod_name}-${minecraft_version}-forge"
@@ -72,7 +92,7 @@ def replaceProperties = [
     forge_version: forge_version, forge_version_range: forge_version_range,
     loader_version_range: loader_version_range,
     mod_id: mod_id, mod_name: mod_name, mod_license: mod_license,
-    mod_version: mod_version, mod_authors: mod_authors, mod_description: mod_description,
+    mod_version: localVersion, mod_authors: mod_authors, mod_description: mod_description,
 ]
 
 processResources {
@@ -90,5 +110,17 @@ jar {
             "Implementation-Version": project.version,
         ])
     }
+    // Release artifacts always land in the project's own build/libs, even when the
+    // build directory is redirected to an ASCII path via -PasciiBuildDir for tests.
+    destinationDirectory = file("${projectDir}/build/libs")
     finalizedBy 'reobfJar'
+}
+
+// Persist the version used by a successful build so the next build bumps from it.
+if (bumpLocalVersion) {
+    tasks.named('build') {
+        doLast {
+            localVersionFile.text = localVersion + System.lineSeparator()
+        }
+    }
 }

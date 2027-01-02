@@ -44,4 +44,8 @@ public interface Popup {
    default boolean closeFinished() {
       return true;
    }
+
+   /** Called when the GUI-scaled screen size changes while this popup is open. */
+   default void onResized(int scaledWidth, int scaledHeight) {
+   }
 }

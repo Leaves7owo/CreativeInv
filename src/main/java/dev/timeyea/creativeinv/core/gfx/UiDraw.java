@@ -5,6 +5,8 @@ import dev.timeyea.creativeinv.core.port.gui.GuiSprites;
 import dev.timeyea.creativeinv.core.theme.Colors;
 import dev.timeyea.creativeinv.core.theme.Palette;
 import dev.timeyea.creativeinv.core.theme.Theme;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -217,38 +219,6 @@ public final class UiDraw {
       }
    }
 
-   public static void pixelCircle(GuiGraphics g, int cx, int cy, int r, int color) {
-      if (r >= 0 && Colors.alpha(color) != 0) {
-         if (r == 0) {
-            g.fill(cx, cy, cx + 1, cy + 1, color);
-         } else if (!SmoothCorners.circles() || !SmoothCorners.disc(g, cx, cy, r, color)) {
-            float rr = r + 0.5F;
-
-            for (int dy = -r; dy <= r; dy++) {
-               int dx = (int)Math.floor(Math.sqrt(rr * rr - dy * dy));
-               g.fill(cx - dx, cy + dy, cx + dx + 1, cy + dy + 1, color);
-            }
-         }
-      }
-   }
-
-   public static void pixelRing(GuiGraphics g, int cx, int cy, int r, int color) {
-      if (r > 0 && Colors.alpha(color) != 0) {
-         if (!SmoothCorners.circles() || !SmoothCorners.ring(g, cx, cy, r, color)) {
-            float rr = r + 0.5F;
-            int prev = -1;
-
-            for (int dy = -r; dy <= r; dy++) {
-               int dx = (int)Math.floor(Math.sqrt(rr * rr - dy * dy));
-               int from = prev < 0 ? dx : Math.min(dx, prev + 1);
-               g.fill(cx - dx, cy + dy, cx - from + 1, cy + dy + 1, color);
-               g.fill(cx + from, cy + dy, cx + dx + 1, cy + dy + 1, color);
-               prev = dx;
-            }
-         }
-      }
-   }
-
    public static void hgradient(GuiGraphics g, int x, int y, int w, int h, int left, int right) {
       if (w > 0 && h > 0) {
          for (int i = 0; i < w; i += 4) {
@@ -338,88 +308,61 @@ public final class UiDraw {
       g.drawString(font(), seq, rightX - font().width(seq), y, color, shadow);
    }
 
-   public static FormattedCharSequence truncate(Component text, int width) {
-      Font f = font();
-      if (f.width(text) <= width) {
-         return text.getVisualOrderText();
-      }
-
-      if (width < f.width("...")) {
-         return FormattedCharSequence.EMPTY;
-      }
-
-      FormattedText cut = f.substrByWidth(text, width - f.width("..."));
-      return Language.getInstance().getVisualOrder(FormattedText.composite(new FormattedText[]{cut, FormattedText.of("...", text.getStyle())}));
-   }
-
-   public static FormattedCharSequence truncateWords(Component text, int width) {
-      Font f = font();
-      if (f.width(text) <= width) {
-         return text.getVisualOrderText();
-      }
-
-      String s = text.getString();
-      int room = width - f.width("...");
-      int cut = -1;
-
-      for (int i = s.indexOf(32); i > 0; i = s.indexOf(32, i + 1)) {
-         String head = stripDots(s.substring(0, i));
-         if (head.isEmpty() || f.width(head) > room) {
-            break;
+   private static final int TRUNCATE_CACHE_LIMIT = 1024;
+   private static final Map<TruncateKey, FormattedCharSequence> TRUNCATE_CACHE =
+      new LinkedHashMap<>(64, 0.75F, true) {
+         @Override
+         protected boolean removeEldestEntry(Map.Entry<TruncateKey, FormattedCharSequence> eldest) {
+            return this.size() > TRUNCATE_CACHE_LIMIT;
          }
+      };
 
-         cut = i;
+   private static final class TruncateKey {
+      private final Component text;
+      private final int width;
+      private final int hash;
+
+      private TruncateKey(Component text, int width) {
+         this.text = text;
+         this.width = width;
+         this.hash = System.identityHashCode(text) * 31 + width;
       }
 
-      if (cut >= 0) {
-         return Language.getInstance().getVisualOrder(FormattedText.of(stripDots(s.substring(0, cut)) + "...", text.getStyle()));
+      @Override
+      public boolean equals(Object other) {
+         return other instanceof TruncateKey key && key.text == this.text && key.width == this.width;
       }
 
-      int space = s.indexOf(32);
-      String first = stripDots(space > 0 ? s.substring(0, space) : s);
-      return !first.isEmpty() && f.width(first) <= width
-         ? Language.getInstance().getVisualOrder(FormattedText.of(first, text.getStyle()))
-         : truncate(text, width);
+      @Override
+      public int hashCode() {
+         return this.hash;
+      }
    }
 
-   private static String stripDots(String s) {
-      int end = s.length();
+   /** Drops cached truncations, e.g. on a resource reload after the language changed. */
+   public static void clearTextCache() {
+      TRUNCATE_CACHE.clear();
+   }
 
-      while (end > 0 && (s.charAt(end - 1) == '.' || s.charAt(end - 1) == 8230 || Character.isWhitespace(s.charAt(end - 1)))) {
-         end--;
+   public static FormattedCharSequence truncate(Component text, int width) {
+      TruncateKey key = new TruncateKey(text, width);
+      FormattedCharSequence cached = TRUNCATE_CACHE.get(key);
+      if (cached != null) {
+         return cached;
       }
 
-      return s.substring(0, end);
-   }
-
-   public static void drawScrollingText(GuiGraphics g, Component text, int x, int y, int width, int color, boolean shadow) {
-      drawScrollingText(g, text.getVisualOrderText(), x, y, width, color, shadow);
-   }
-
-   public static void drawScrollingText(GuiGraphics g, FormattedCharSequence text, int x, int y, int width, int color, boolean shadow) {
-      int tw = font().width(text);
-      if (tw <= width) {
-         g.drawString(font(), text, x, y, color, shadow);
+      Font f = font();
+      FormattedCharSequence result;
+      if (f.width(text) <= width) {
+         result = text.getVisualOrderText();
+      } else if (width < f.width("...")) {
+         result = FormattedCharSequence.EMPTY;
       } else {
-         int overflow = tw - width;
-         double seconds = Util.getMillis() / 1000.0;
-         double period = Math.max(overflow * 0.5, 3.0);
-         double e = Math.sin((Math.PI / 2) * Math.cos((Math.PI * 2) * seconds / period)) / 2.0 + 0.5;
-         int offset = (int)Math.round(Mth.lerp(e, 0.0, overflow));
-         g.enableScissor(x, y - 1, x + width, y + 10);
-         g.drawString(font(), text, x - offset, y, color, shadow);
-         g.disableScissor();
+         FormattedText cut = f.substrByWidth(text, width - f.width("..."));
+         result = Language.getInstance().getVisualOrder(FormattedText.composite(new FormattedText[]{cut, FormattedText.of("...", text.getStyle())}));
       }
-   }
-
-   public static void drawScrollingTextCentered(GuiGraphics g, Component text, int x, int y, int width, int color, boolean shadow) {
-      FormattedCharSequence seq = text.getVisualOrderText();
-      int tw = font().width(seq);
-      if (tw <= width) {
-         g.drawString(font(), seq, x + (width - tw) / 2, y, color, shadow);
-      } else {
-         drawScrollingText(g, seq, x, y, width, color, shadow);
-      }
+      TRUNCATE_CACHE.put(key, result);
+      return result;
    }
 
    public static int width(Component text) {

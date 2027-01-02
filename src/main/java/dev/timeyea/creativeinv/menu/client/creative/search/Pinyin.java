@@ -58,8 +58,10 @@ final class Pinyin {
       CONTAINS = contains;
       boolean icu = false;
       try {
-         Class.forName("com.ibm.icu.text.Transliterator");
-         icu = Icu.init();
+         // Only probe for the class; touching Icu eagerly would start the Han-Latin
+         // transliterator even when jecharacters is installed and working.
+         Class.forName("com.ibm.icu.text.Transliterator", false, Pinyin.class.getClassLoader());
+         icu = true;
       } catch (Throwable ignored) {
          icu = false;
       }
@@ -78,6 +80,27 @@ final class Pinyin {
       return jecOk() || ICU;
    }
 
+   /**
+    * Loads the backend and runs a tiny query so the first real search on the render thread
+    * does not pay for class loading, dictionary setup or the ICU transliterator future.
+    */
+   static void prewarm() {
+      if (!available()) {
+         return;
+      }
+      try {
+         Object tree = newTreeSearcher();
+         if (tree == null) {
+            return;
+         }
+         put(tree, "钻石", 0);
+         search(tree, "zs", 1, ignored -> {
+         });
+         contains("钻石剑", "zsj");
+      } catch (Throwable ignored) {
+      }
+   }
+
    @Nullable
    static Object newTreeSearcher() {
       if (jecOk()) {
@@ -88,7 +111,7 @@ final class Pinyin {
          }
       }
 
-      return ICU ? new Icu.Tree() : null;
+      return ICU ? Icu.newTree() : null;
    }
 
    static void put(@Nullable Object tree, String text, Object value) {
@@ -158,7 +181,6 @@ final class Pinyin {
    private static final class Icu {
       private static final int PLAIN_LIMIT = 0x0250;
       private static final String[][] NO_UNITS = new String[0][];
-      private static final Map<String, String[][]> UNITS = new ConcurrentHashMap<>();
       private static final Map<Integer, String[]> READINGS = new ConcurrentHashMap<>();
       private static final CompletableFuture<com.ibm.icu.text.Transliterator> HAN = CompletableFuture.supplyAsync(
          () -> com.ibm.icu.text.Transliterator.getInstance("Han-Latin")
@@ -169,6 +191,17 @@ final class Pinyin {
 
       static boolean init() {
          return true;
+      }
+
+      static Icu.Tree newTree() {
+         return new Tree();
+      }
+
+      static void prewarm() {
+         try {
+            HAN.join();
+         } catch (Throwable ignored) {
+         }
       }
 
       static boolean contains(String text, String query) {
@@ -195,7 +228,11 @@ final class Pinyin {
       }
 
       private static boolean matches(String lower, String input) {
-         String[][] units = UNITS.computeIfAbsent(lower, Icu::tokenize);
+         String[][] units = tokenize(lower);
+         return units.length > 0 && match(units, input);
+      }
+
+      private static boolean matchesUnits(String[][] units, String input) {
          return units.length > 0 && match(units, input);
       }
 
@@ -391,10 +428,14 @@ final class Pinyin {
 
       static final class Tree {
          private final List<String> names = new ArrayList<>();
+         private final List<String> lowers = new ArrayList<>();
+         private final List<@Nullable String[][]> tokenized = new ArrayList<>();
          private final List<Object> values = new ArrayList<>();
 
          void put(String name, Object value) {
             this.names.add(name);
+            this.lowers.add(name.toLowerCase(Locale.ROOT));
+            this.tokenized.add(null);
             this.values.add(value);
          }
 
@@ -408,10 +449,15 @@ final class Pinyin {
                   continue;
                }
 
-               String lower = this.names.get(i).toLowerCase(Locale.ROOT);
+               String lower = this.lowers.get(i);
                boolean hit = lower.contains(literal);
                if (!hit && !plain && !input.isEmpty()) {
-                  hit = matches(lower, input);
+                  String[][] units = this.tokenized.get(i);
+                  if (units == null) {
+                     units = tokenize(lower);
+                     this.tokenized.set(i, units);
+                  }
+                  hit = matchesUnits(units, input);
                }
 
                if (hit) {

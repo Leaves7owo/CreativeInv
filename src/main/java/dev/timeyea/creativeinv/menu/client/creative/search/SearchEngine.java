@@ -1,8 +1,10 @@
 package dev.timeyea.creativeinv.menu.client.creative.search;
 
+import dev.timeyea.creativeinv.core.Perf;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import net.minecraft.world.item.ItemStack;
@@ -24,16 +26,35 @@ public final class SearchEngine {
    private static SearchCorpus cachedCorpus;
    @Nullable
    private static String cachedQuery;
-   @Nullable
-   private static List<ItemStack> cachedResult;
+    @Nullable
+    private static List<ItemStack> cachedResult;
+    @Nullable
+    private static List<ItemStack> cachedEmptyResult;
+   /** True while the cached query still needs the full tooltip index to finish. */
    private static boolean cachedTooltipQuery;
-   private static boolean cachedIndexQuery;
+   private static boolean cachedNeedNames;
+   private static boolean cachedNeedMods;
+   private static boolean cachedNeedTags;
    private static long cachedSourceSignature;
    private static int generation;
-   private static final long INDEX_BUDGET_NANOS = 2_000_000L;
-   private static final long TOOLTIP_BUDGET_NANOS = 2_000_000L;
+   private static final long INDEX_BUDGET_NANOS = 5_000_000L;
+   private static final long TOOLTIP_BUDGET_NANOS = 5_000_000L;
+   private static final int TOOLTIP_SCOPE_LIMIT = 512;
+   private static boolean evaluateNeedsTooltipIndex;
 
    private SearchEngine() {
+   }
+
+   /**
+    * Warms up the pinyin backend (jecharacters dictionary or ICU transliterator) on a
+    * background daemon thread during mod startup, so the first search keystroke does not
+    * stall the render thread while the backend loads.
+    */
+   public static void prewarm() {
+      Thread thread = new Thread(Pinyin::prewarm, "creativeinv-search-prewarm");
+      thread.setDaemon(true);
+      thread.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 1));
+      thread.start();
    }
 
     /** Drops cached corpora and results; call after resource reloads or leaving a world. */
@@ -42,11 +63,28 @@ public final class SearchEngine {
        cachedCorpus = null;
         cachedQuery = null;
         cachedResult = null;
+        cachedEmptyResult = null;
         cachedTooltipQuery = false;
-        cachedIndexQuery = false;
+        cachedNeedNames = false;
+        cachedNeedMods = false;
+        cachedNeedTags = false;
         cachedSourceSignature = 0L;
         generation++;
-   }
+    }
+
+    /**
+     * Drops only the cached mod-key buckets after a group rename or alias change. Item names,
+     * pinyin and tag indexes stay valid, so the next query does not rebuild them.
+     */
+    public static void invalidateModNames() {
+       if (cachedCorpus != null) {
+          cachedCorpus.reindexMods();
+          cachedQuery = null;
+          cachedResult = null;
+          cachedNeedMods = false;
+       }
+       generation++;
+    }
 
    /** Increments whenever {@link #invalidate()} drops the cache. */
    public static int generation() {
@@ -54,10 +92,31 @@ public final class SearchEngine {
    }
 
    /** True while the cached query still needs more tooltip-index work. */
-   public static boolean hasPendingWork() {
-      return cachedCorpus != null
-         && ((cachedTooltipQuery && !cachedCorpus.tooltipsComplete())
-               || (cachedIndexQuery && !cachedCorpus.indexComplete()));
+    public static boolean hasPendingWork() {
+       return cachedCorpus != null && needsMoreWork(cachedCorpus);
+    }
+
+    private static boolean needsMoreWork(SearchCorpus corpus) {
+       return (cachedNeedNames && !corpus.namesComplete())
+             || (cachedNeedMods && !corpus.modsComplete())
+             || (cachedNeedTags && !corpus.tagsComplete())
+             || (cachedTooltipQuery && !corpus.tooltipsComplete());
+    }
+
+   /** Advances the cached query's lazy tooltip/keyword index without re-evaluating results. */
+   public static void advance() {
+      SearchCorpus corpus = cachedCorpus;
+       if (corpus == null) {
+          return;
+       }
+       if ((cachedNeedNames && !corpus.namesComplete())
+             || (cachedNeedMods && !corpus.modsComplete())
+             || (cachedNeedTags && !corpus.tagsComplete())) {
+          corpus.advanceIndex(cachedNeedNames, cachedNeedMods, cachedNeedTags, INDEX_BUDGET_NANOS);
+       }
+      if (cachedTooltipQuery && !corpus.tooltipsComplete()) {
+         corpus.advanceTooltips(TOOLTIP_BUDGET_NANOS);
+      }
    }
 
    /**
@@ -68,6 +127,10 @@ public final class SearchEngine {
    public static boolean sourceContentChanged(Collection<ItemStack> source) {
       if (source == null) {
          return cachedSource != null;
+      }
+      if (source == cachedSource && cachedCorpus == null && cachedEmptyResult != null) {
+         // The empty-query fast path cached the source identity/signature without a corpus.
+         return signature(source) != cachedSourceSignature;
       }
       if (source != cachedSource || cachedCorpus == null) {
          return true;
@@ -96,7 +159,10 @@ public final class SearchEngine {
       }
 
       String env = System.getenv("CREATIVEINV_SEARCH_DEBUG");
-      return env != null && (env.equalsIgnoreCase("true") || env.equals("1"));
+      if (env != null && (env.equalsIgnoreCase("true") || env.equals("1"))) {
+         return true;
+      }
+      return Perf.enabled();
    }
 
    /**
@@ -109,15 +175,47 @@ public final class SearchEngine {
       }
 
       String normalized = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
+      if (normalized.isEmpty()) {
+         if (source == cachedSource && cachedEmptyResult != null) {
+            return cachedEmptyResult;
+         }
+
+         long start = System.nanoTime();
+         List<ItemStack> snapshot = new ArrayList<>(source.size());
+         snapshot.addAll(source);
+         List<ItemStack> result = Collections.unmodifiableList(snapshot);
+         if (source != cachedSource || cachedCorpus == null) {
+            cachedCorpus = null;
+            cachedSource = source;
+            cachedSourceSignature = signature(source);
+            cachedQuery = null;
+            cachedResult = null;
+            cachedTooltipQuery = false;
+            cachedNeedNames = false;
+            cachedNeedMods = false;
+            cachedNeedTags = false;
+         }
+         cachedEmptyResult = result;
+         if (DEBUG) {
+            LOGGER.info(
+               "[creativeinv/search] empty query -> {} items, {} ms",
+               result.size(),
+               millis(start)
+            );
+         }
+         return result;
+      }
+
       List<SearchQuery.Group> groups = SearchQuery.parse(normalized);
       boolean tooltipQuery = SearchQuery.hasTooltipTerm(groups);
-      boolean indexQuery = SearchQuery.needsIndex(groups);
+      boolean needNames = SearchQuery.usesPrefix(groups, '\0');
+      boolean needMods = SearchQuery.usesPrefix(groups, '@');
+      boolean needTags = SearchQuery.usesPrefix(groups, '#');
       if (source == cachedSource
          && cachedCorpus != null
          && cachedResult != null
          && normalized.equals(cachedQuery)
-         && !(tooltipQuery && !cachedCorpus.tooltipsComplete())
-         && !(indexQuery && !cachedCorpus.indexComplete())) {
+         && !needsMoreWork(cachedCorpus)) {
          return cachedResult;
       }
 
@@ -131,10 +229,13 @@ public final class SearchEngine {
          cachedCorpus = new SearchCorpus(snapshot);
          cachedSource = source;
          cachedSourceSignature = signature;
+         cachedEmptyResult = null;
          cachedQuery = null;
          cachedResult = null;
          cachedTooltipQuery = false;
-         cachedIndexQuery = false;
+         cachedNeedNames = false;
+         cachedNeedMods = false;
+         cachedNeedTags = false;
          rebuilt = true;
          if (DEBUG) {
             LOGGER.info("[creativeinv/search] corpus built: {} items, {} ms", snapshot.size(), millis(buildStart));
@@ -142,13 +243,16 @@ public final class SearchEngine {
       }
 
       SearchCorpus corpus = cachedCorpus;
-      if (indexQuery && !corpus.indexComplete()) {
-         corpus.advanceIndex(INDEX_BUDGET_NANOS);
+      if ((needNames && !corpus.namesComplete())
+            || (needMods && !corpus.modsComplete())
+            || (needTags && !corpus.tagsComplete())) {
+         corpus.advanceIndex(needNames, needMods, needTags, INDEX_BUDGET_NANOS);
       }
-      if (tooltipQuery && !corpus.tooltipsComplete()) {
+      if (tooltipQuery && !hasNonTooltipPositive(groups) && !corpus.tooltipsComplete()) {
          corpus.advanceTooltips(TOOLTIP_BUDGET_NANOS);
       }
 
+      evaluateNeedsTooltipIndex = false;
       List<ItemStack> result;
       if (groups.isEmpty()) {
          result = List.copyOf(corpus.items());
@@ -171,8 +275,10 @@ public final class SearchEngine {
 
       cachedQuery = normalized;
       cachedResult = result;
-      cachedTooltipQuery = tooltipQuery;
-      cachedIndexQuery = indexQuery;
+      cachedTooltipQuery = tooltipQuery && evaluateNeedsTooltipIndex;
+      cachedNeedNames = needNames;
+      cachedNeedMods = needMods;
+      cachedNeedTags = needTags;
       if (DEBUG) {
          LOGGER.info(
             "[creativeinv/search] query '{}' -> {} items, {} ms{}",
@@ -188,7 +294,15 @@ public final class SearchEngine {
 
    private static BitSet evaluate(SearchQuery.Group group, SearchCorpus corpus) {
       BitSet result = null;
+      List<SearchQuery.Term> tooltipTerms = null;
       for (SearchQuery.Term term : group.positive()) {
+         if (term.prefix() == '$') {
+            if (tooltipTerms == null) {
+               tooltipTerms = new ArrayList<>();
+            }
+            tooltipTerms.add(term);
+            continue;
+         }
          BitSet hit = corpus.match(term);
          if (result == null) {
             result = hit;
@@ -197,7 +311,26 @@ public final class SearchEngine {
          }
 
          if (result.isEmpty()) {
-            break;
+            return result;
+         }
+      }
+      if (tooltipTerms != null) {
+         for (SearchQuery.Term term : tooltipTerms) {
+            BitSet hit;
+            if (result != null && result.cardinality() <= TOOLTIP_SCOPE_LIMIT) {
+               hit = corpus.matchTooltipScoped(term.text(), result);
+            } else {
+               evaluateNeedsTooltipIndex = true;
+               hit = corpus.matchTooltip(term.text());
+            }
+            if (result == null) {
+               result = hit;
+            } else {
+               result.and(hit);
+            }
+            if (result.isEmpty()) {
+               return result;
+            }
          }
       }
 
@@ -208,7 +341,18 @@ public final class SearchEngine {
 
       if (!result.isEmpty()) {
          for (SearchQuery.Term term : group.negative()) {
-            result.andNot(corpus.match(term));
+            BitSet hit;
+            if (term.prefix() == '$') {
+               if (result.cardinality() <= TOOLTIP_SCOPE_LIMIT) {
+                  hit = corpus.matchTooltipScoped(term.text(), result);
+               } else {
+                  evaluateNeedsTooltipIndex = true;
+                  hit = corpus.matchTooltip(term.text());
+               }
+            } else {
+               hit = corpus.match(term);
+            }
+            result.andNot(hit);
             if (result.isEmpty()) {
                break;
             }
@@ -216,6 +360,17 @@ public final class SearchEngine {
       }
 
       return result;
+   }
+
+   private static boolean hasNonTooltipPositive(List<SearchQuery.Group> groups) {
+      for (SearchQuery.Group group : groups) {
+         for (SearchQuery.Term term : group.positive()) {
+            if (term.prefix() != '$') {
+               return true;
+            }
+         }
+      }
+      return false;
    }
 
    private static double millis(long startNanos) {

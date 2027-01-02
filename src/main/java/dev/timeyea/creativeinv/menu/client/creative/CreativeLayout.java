@@ -1,5 +1,7 @@
 package dev.timeyea.creativeinv.menu.client.creative;
 
+import java.util.List;
+
 /**
  * Pure geometry for the creative screen. Kept free of Minecraft classes so the
  * layout can be unit tested. All coordinates are relative to the screen origin
@@ -31,6 +33,19 @@ public final class CreativeLayout {
    public static final int MAX_ROWS = 12;
    public static final int MIN_COLS = 9;
    public static final int MIN_ROWS = 4;
+   /** Stored value meaning "derive the column count from the window size and panel preset". */
+   public static final int PANEL_COLS_AUTO = 0;
+   /** Stored value meaning "derive the row count from the window size and panel preset". */
+   public static final int PANEL_ROWS_AUTO = 0;
+   /** Quick grid presets offered by the settings panel: automatic, then fixed column/row pairs. */
+   public record PanelPreset(String id, int cols, int rows) {
+   }
+
+   public static final List<PanelPreset> PANEL_PRESETS = List.of(
+         new PanelPreset("auto", PANEL_COLS_AUTO, PANEL_ROWS_AUTO),
+         new PanelPreset("compact", 12, 8),
+         new PanelPreset("normal", 16, 9),
+         new PanelPreset("wide", 20, 11));
 
    public final int width;
    public final int height;
@@ -65,11 +80,21 @@ public final class CreativeLayout {
    public final int imageWidth;
    public final int imageHeight;
 
-   /** User preferences that drive the geometry. Pure data, no Minecraft or config dependency. */
-   public record Settings(int cellSize, int sidebarWidth, boolean sidebarCollapsed, String panelSize) {
+   /**
+    * User preferences that drive the geometry. Pure data, no Minecraft or config dependency.
+    * {@code panelCols} / {@code panelRows} are explicit grid sizes; {@code 0} means automatic.
+    */
+   public record Settings(int cellSize, int sidebarWidth, boolean sidebarCollapsed, String panelSize,
+         int panelCols, int panelRows) {
       public Settings {
          sidebarWidth = normalizeSidebarWidth(sidebarWidth);
          panelSize = normalizePanelSize(panelSize);
+         panelCols = normalizePanelCols(panelCols);
+         panelRows = normalizePanelRows(panelRows);
+      }
+
+      public Settings(int cellSize, int sidebarWidth, boolean sidebarCollapsed, String panelSize) {
+         this(cellSize, sidebarWidth, sidebarCollapsed, panelSize, PANEL_COLS_AUTO, PANEL_ROWS_AUTO);
       }
    }
 
@@ -89,7 +114,16 @@ public final class CreativeLayout {
          maxRows = SMALL_ROWS;
       }
       int cell = clamp(settings.cellSize(), CELL_MIN, CELL_MAX);
-      int sideW = this.collapsed ? SIDE_COLLAPSED : resolveSidebarWidth(width, roomW, cell, settings.sidebarWidth());
+      int requestedCols = settings.panelCols();
+      int requestedRows = settings.panelRows();
+      int sideW;
+      if (this.collapsed) {
+         sideW = SIDE_COLLAPSED;
+      } else if (requestedCols > 0) {
+         sideW = resolveSidebarWidthForCols(width, roomW, cell, settings.sidebarWidth(), requestedCols);
+      } else {
+         sideW = resolveSidebarWidth(width, roomW, cell, settings.sidebarWidth());
+      }
       this.sideW = sideW;
       int gridXBase = SIDE_X + sideW + 11;
       int maxGridW = width - gridXBase - 14;
@@ -100,14 +134,27 @@ public final class CreativeLayout {
       // The inventory page draws its nine columns at the fixed vanilla size (162 px),
       // so the grid never shrinks narrower than that.
       int colsMin = Math.max(MIN_COLS, (162 + cell - 1) / cell);
-      int cols = clamp((roomW - sideW - 31) / cell, colsMin, MAX_COLS);
-      if (maxGridW >= colsMin * cell) {
-         cols = Math.min(cols, maxGridW / cell);
+      int cols;
+      if (requestedCols > 0) {
+         // An explicit column count overrides the window-derived width and panel preset, but the
+         // grid still has to fit on screen; the sidebar already gave way above.
+         int capacity = Math.max(colsMin, maxGridW / cell);
+         cols = clamp(Math.min(requestedCols, capacity), colsMin, MAX_COLS);
+      } else {
+         cols = clamp((roomW - sideW - 31) / cell, colsMin, MAX_COLS);
+         if (maxGridW >= colsMin * cell) {
+            cols = Math.min(cols, maxGridW / cell);
+         }
       }
 
       this.cell = cell;
       this.cols = cols;
-      this.rows = clamp((roomH - 69) / cell, MIN_ROWS, maxRows);
+      if (requestedRows > 0) {
+         int capacity = Math.max(MIN_ROWS, (height - 69) / cell);
+         this.rows = clamp(Math.min(requestedRows, Math.min(MAX_ROWS, capacity)), MIN_ROWS, MAX_ROWS);
+      } else {
+         this.rows = clamp((roomH - 69) / cell, MIN_ROWS, maxRows);
+      }
       this.gridX = gridXBase;
       this.gridW = this.cols * cell;
       this.gridBottom = 29 + this.rows * cell;
@@ -183,6 +230,21 @@ public final class CreativeLayout {
       return sideW;
    }
 
+   /**
+    * Sidebar resolution used when the user picked an explicit column count: the sidebar yields to
+    * {@link #SIDE_MIN} first so the requested columns keep their cell size.
+    */
+   private static int resolveSidebarWidthForCols(int width, int roomW, int cell, int requested, int requestedCols) {
+      int sideW = requested > 0 ? requested : clamp(roomW / 4, SIDE_MIN, SIDE_MAX);
+      int colsMin = Math.max(MIN_COLS, (162 + cell - 1) / cell);
+      int effectiveCols = clamp(Math.max(requestedCols, colsMin), MIN_COLS, MAX_COLS);
+      int fit = width - SIDE_X - 11 - 14 - effectiveCols * cell;
+      if (sideW > fit) {
+         sideW = Math.max(SIDE_MIN, fit);
+      }
+      return sideW;
+   }
+
    public static CreativeLayout compute(int width, int height, Settings settings) {
       return new CreativeLayout(width, height, settings);
    }
@@ -209,6 +271,16 @@ public final class CreativeLayout {
       return clamp(value, SIDE_WIDTH_MIN, SIDE_WIDTH_MAX);
    }
 
+   /** 0 keeps the automatic column count; any other value is clamped into the explicit range. */
+   public static int normalizePanelCols(int value) {
+      return value <= 0 ? PANEL_COLS_AUTO : clamp(value, MIN_COLS, MAX_COLS);
+   }
+
+   /** 0 keeps the automatic row count; any other value is clamped into the explicit range. */
+   public static int normalizePanelRows(int value) {
+      return value <= 0 ? PANEL_ROWS_AUTO : clamp(value, MIN_ROWS, MAX_ROWS);
+   }
+
    public static String normalizePanelSize(String id) {
       if (PANEL_MEDIUM.equalsIgnoreCase(id)) {
          return PANEL_MEDIUM;
@@ -217,6 +289,17 @@ public final class CreativeLayout {
          return PANEL_SMALL;
       }
       return PANEL_AUTO;
+   }
+
+   /** Index of the quick preset matching the explicit size, or -1 for a custom size. */
+   public static int presetIndex(int cols, int rows) {
+      for (int i = 0; i < PANEL_PRESETS.size(); i++) {
+         PanelPreset preset = PANEL_PRESETS.get(i);
+         if (preset.cols() == cols && preset.rows() == rows) {
+            return i;
+         }
+      }
+      return -1;
    }
 
    private static int clamp(int value, int min, int max) {

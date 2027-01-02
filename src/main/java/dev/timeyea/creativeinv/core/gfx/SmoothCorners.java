@@ -21,12 +21,27 @@ import org.joml.Matrix4f;
 public final class SmoothCorners {
    private static final int SAMPLES = 16;
    private static final int MAX_RADIUS = 64;
-   private static final int MAX_SCALE = 32;
-   private static final SmoothCorners.Mask[][] MASKS = new SmoothCorners.Mask[SmoothCorners.Kind.values().length][2145];
+    private static final int MAX_SCALE = 32;
+    private static final SmoothCorners.Mask[][] MASKS = new SmoothCorners.Mask[SmoothCorners.Kind.values().length][2145];
    private static boolean failed;
+   private static volatile boolean pendingReset;
+   private static long drawCount;
 
    public static boolean active() {
       return !failed && Theme.current().smoothCorners();
+   }
+
+   /** Builds the corner masks the first frame is likely to use (panel radius and 2 px buttons). */
+   public static void prewarm() {
+      if (!active()) {
+         return;
+      }
+      int radius = Math.max(1, Theme.current().radius());
+      for (int r : radius == 2 ? new int[]{2} : new int[]{radius, 2}) {
+         mask(SmoothCorners.Kind.FILL, r);
+         mask(SmoothCorners.Kind.RING, r);
+         mask(SmoothCorners.Kind.SHADOW, r);
+      }
    }
 
    public static boolean circles() {
@@ -163,24 +178,25 @@ public final class SmoothCorners {
       RenderSystem.setShaderTexture(0, m.texture());
       RenderSystem.enableBlend();
       RenderSystem.blendFuncSeparate(SourceFactor.SRC_ALPHA, DestFactor.ONE_MINUS_SRC_ALPHA, SourceFactor.ONE, DestFactor.ONE_MINUS_SRC_ALPHA);
-      RenderSystem.enableDepthTest();
-      RenderSystem.depthFunc(515);
       return Tesselator.getInstance().begin(Mode.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
    }
 
    private static void end(BufferBuilder b) {
       MeshData mesh = b.build();
       if (mesh != null) {
+         drawCount++;
          BufferUploader.drawWithShader(mesh);
       }
-
-      RenderSystem.disableDepthTest();
-      RenderSystem.disableBlend();
-      RenderSystem.defaultBlendFunc();
    }
 
-   private static SmoothCorners.Mask mask(SmoothCorners.Kind kind, int r) {
-      if (r >= 1 && r <= 64) {
+   /** Monotonic count of submitted rounded-shape draws, for the opt-in perf log. */
+   public static long drawCount() {
+      return drawCount;
+   }
+
+    private static SmoothCorners.Mask mask(SmoothCorners.Kind kind, int r) {
+       drainReset();
+       if (r >= 1 && r <= 64) {
          int s = scale();
          SmoothCorners.Mask[] made = MASKS[kind.ordinal()];
          SmoothCorners.Mask m = made[slot(r, s)];
@@ -331,17 +347,38 @@ public final class SmoothCorners {
       return Math.round(Math.max(0.0F, Math.min(1.0F, alpha)) * 255.0F) << 24 | 16777215;
    }
 
-   public static void release() {
-      for (SmoothCorners.Mask[] kind : MASKS) {
+    public static void release() {
+       for (SmoothCorners.Mask[] kind : MASKS) {
          for (int i = 0; i < kind.length; i++) {
             if (kind[i] != null) {
                TextureUtil.releaseTextureId(kind[i].texture());
             }
 
             kind[i] = null;
-         }
-      }
-   }
+          }
+       }
+    }
+
+    /**
+     * Drops cached masks and clears the failure latch so corner drawing can retry.
+     * Safe to call from any thread; the GL work is deferred to the render thread.
+     */
+    public static void reset() {
+       failed = false;
+       if (RenderSystem.isOnRenderThread()) {
+          pendingReset = false;
+          release();
+       } else {
+          pendingReset = true;
+       }
+    }
+
+    private static void drainReset() {
+       if (pendingReset && RenderSystem.isOnRenderThread()) {
+          pendingReset = false;
+          release();
+       }
+    }
 
    private SmoothCorners() {
    }

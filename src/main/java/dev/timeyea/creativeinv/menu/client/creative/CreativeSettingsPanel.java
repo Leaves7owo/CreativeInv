@@ -28,6 +28,8 @@ public final class CreativeSettingsPanel {
    private static final int ROW_GRID = CreativeSettingsLayout.ROW_GRID;
    private static final int ROW_TEXTURE = CreativeSettingsLayout.ROW_TEXTURE;
    private static final int ROW_PANEL = CreativeSettingsLayout.ROW_PANEL;
+   private static final int ROW_PANEL_COLS = CreativeSettingsLayout.ROW_PANEL_COLS;
+   private static final int ROW_PANEL_ROWS = CreativeSettingsLayout.ROW_PANEL_ROWS;
    private static final int ROW_CELL = CreativeSettingsLayout.ROW_CELL;
    private static final int ROW_SIDEBAR = CreativeSettingsLayout.ROW_SIDEBAR;
    private static final int ROW_SIDEBAR_WIDTH = CreativeSettingsLayout.ROW_SIDEBAR_WIDTH;
@@ -39,6 +41,8 @@ public final class CreativeSettingsPanel {
    private boolean open;
    private boolean draggingCell;
    private boolean draggingSidebarWidth;
+   private boolean draggingPanelCols;
+   private boolean draggingPanelRows;
 
    public CreativeSettingsPanel(Runnable onChange) {
       this(onChange, null);
@@ -57,14 +61,18 @@ public final class CreativeSettingsPanel {
       this.open = true;
       this.draggingCell = false;
       this.draggingSidebarWidth = false;
+      this.draggingPanelCols = false;
+      this.draggingPanelRows = false;
    }
 
-    public void close() {
+   public void close() {
         this.open = false;
         this.draggingCell = false;
         this.draggingSidebarWidth = false;
+        this.draggingPanelCols = false;
+        this.draggingPanelRows = false;
         CreativeConfig.flush();
-    }
+   }
 
    private void dismiss() {
       this.close();
@@ -74,7 +82,7 @@ public final class CreativeSettingsPanel {
    }
 
    private float scale() {
-      return CreativeSettingsLayout.scale(CreativeConfig.panelSize());
+      return 1.0F;
    }
 
    private int panelW() {
@@ -85,8 +93,8 @@ public final class CreativeSettingsPanel {
       return CreativeSettingsLayout.headH(this.scale());
    }
 
-   private int rowH() {
-      return CreativeSettingsLayout.rowH(this.scale());
+   private int rowH(int height) {
+      return CreativeSettingsLayout.rowH(height, this.scale());
    }
 
    private int footH() {
@@ -109,8 +117,8 @@ public final class CreativeSettingsPanel {
       return CreativeSettingsLayout.valueW(this.scale());
    }
 
-   private int panelH() {
-      return CreativeSettingsLayout.panelH(this.scale());
+   private int panelH(int height) {
+      return CreativeSettingsLayout.panelH(height, this.scale());
    }
 
    private int panelX(int width) {
@@ -152,7 +160,7 @@ public final class CreativeSettingsPanel {
    }
 
    private Rect doneRect(int width, int height) {
-      Component label = Component.translatable("gui.done");
+      Component label = Component.translatable("creativeinv.config.close");
       int w = Math.max(28, UiDraw.font().width(label) + this.footerPadH() * 2);
       return CreativeSettingsLayout.footerButton(width, height, this.scale(), w, true);
    }
@@ -172,7 +180,7 @@ public final class CreativeSettingsPanel {
    private Stepper stepper(int row, int width, int height, Component rawLabel, boolean withSwatch) {
       Rect control = this.segmentRect(row, 0, 1, width, height);
       Font font = UiDraw.font();
-      int arrow = Math.min(16, Math.max(10, control.h));
+      int arrow = Math.min(14, Math.max(10, control.h));
       int gap = 4;
       int swatch = withSwatch ? 10 : 0;
       int chevron = 8;
@@ -228,17 +236,44 @@ public final class CreativeSettingsPanel {
        }
     }
 
-    private void applySidebarWidth(double mouseX, int width, int height) {
+   private void applySidebarWidth(double mouseX, int width, int height) {
        if (CreativeConfig.previewSidebarWidth(this.sidebarWidthValue(mouseX, width, height))) {
           this.changed();
        }
-    }
+   }
 
-    /** Releases a slider drag, persisting the previewed values once. */
-    private void finishDrag() {
-       boolean hadDrag = this.draggingCell || this.draggingSidebarWidth;
+   private int panelColsValue(double mouseX, int width, int height) {
+      int position = this.sliderValue(mouseX, ROW_PANEL_COLS, 0, CreativeSettingsLayout.COLS_SLIDER_MAX,
+            width, height);
+      return CreativeSettingsLayout.sliderToCols(position);
+   }
+
+   private int panelRowsValue(double mouseX, int width, int height) {
+      int position = this.sliderValue(mouseX, ROW_PANEL_ROWS, 0, CreativeSettingsLayout.ROWS_SLIDER_MAX,
+            width, height);
+      return CreativeSettingsLayout.sliderToRows(position);
+   }
+
+   private void applyPanelCols(double mouseX, int width, int height) {
+      if (CreativeConfig.previewPanelCols(this.panelColsValue(mouseX, width, height))) {
+         this.changed();
+      }
+   }
+
+   private void applyPanelRows(double mouseX, int width, int height) {
+      if (CreativeConfig.previewPanelRows(this.panelRowsValue(mouseX, width, height))) {
+         this.changed();
+      }
+   }
+
+   /** Releases a slider drag, persisting the previewed values once. */
+   private void finishDrag() {
+       boolean hadDrag = this.draggingCell || this.draggingSidebarWidth
+             || this.draggingPanelCols || this.draggingPanelRows;
        this.draggingCell = false;
        this.draggingSidebarWidth = false;
+       this.draggingPanelCols = false;
+       this.draggingPanelRows = false;
        if (hadDrag) {
           CreativeConfig.flushDisplay();
        }
@@ -331,11 +366,12 @@ public final class CreativeSettingsPanel {
          }
       }
 
-      List<String> sizes = CreativeConfig.PANEL_SIZES;
-      for (int i = 0; i < sizes.size(); i++) {
-         if (this.segmentRect(ROW_PANEL, i, sizes.size(), width, height).hit(mouseX, mouseY)) {
-            CreativeConfig.storePanelSize(sizes.get(i));
-            this.changed();
+      List<CreativeLayout.PanelPreset> presets = CreativeConfig.panelPresets();
+      for (int i = 0; i < presets.size(); i++) {
+         if (this.segmentRect(ROW_PANEL, i, presets.size(), width, height).hit(mouseX, mouseY)) {
+            if (CreativeConfig.storePanelPreset(i)) {
+               this.changed();
+            }
             return true;
          }
       }
@@ -352,7 +388,7 @@ public final class CreativeSettingsPanel {
       int sideRy = this.rowY(ROW_SIDEBAR_WIDTH, height);
       Rect sideTrack = this.sliderTrack(ROW_SIDEBAR_WIDTH, width, height);
       if (mouseX >= sideTrack.x - 8 && mouseX < sideTrack.x + sideTrack.w + 8 && mouseY >= sideRy
-            && mouseY < sideRy + this.rowH()) {
+            && mouseY < sideRy + this.rowH(height)) {
          this.draggingSidebarWidth = true;
          this.applySidebarWidth(mouseX, width, height);
          return true;
@@ -360,9 +396,28 @@ public final class CreativeSettingsPanel {
 
       int ry = this.rowY(ROW_CELL, height);
       Rect track = this.sliderTrack(ROW_CELL, width, height);
-      if (mouseX >= track.x - 8 && mouseX < track.x + track.w + 8 && mouseY >= ry && mouseY < ry + this.rowH()) {
+      if (mouseX >= track.x - 8 && mouseX < track.x + track.w + 8 && mouseY >= ry
+            && mouseY < ry + this.rowH(height)) {
          this.draggingCell = true;
          this.applyCell(mouseX, width, height);
+         return true;
+      }
+
+      int colsRy = this.rowY(ROW_PANEL_COLS, height);
+      Rect colsTrack = this.sliderTrack(ROW_PANEL_COLS, width, height);
+      if (mouseX >= colsTrack.x - 8 && mouseX < colsTrack.x + colsTrack.w + 8 && mouseY >= colsRy
+            && mouseY < colsRy + this.rowH(height)) {
+         this.draggingPanelCols = true;
+         this.applyPanelCols(mouseX, width, height);
+         return true;
+      }
+
+      int rowsRy = this.rowY(ROW_PANEL_ROWS, height);
+      Rect rowsTrack = this.sliderTrack(ROW_PANEL_ROWS, width, height);
+      if (mouseX >= rowsTrack.x - 8 && mouseX < rowsTrack.x + rowsTrack.w + 8 && mouseY >= rowsRy
+            && mouseY < rowsRy + this.rowH(height)) {
+         this.draggingPanelRows = true;
+         this.applyPanelRows(mouseX, width, height);
          return true;
       }
       return true;
@@ -377,6 +432,12 @@ public final class CreativeSettingsPanel {
       }
       if (this.draggingSidebarWidth && button == 0) {
          this.applySidebarWidth(mouseX, width, height);
+      }
+      if (this.draggingPanelCols && button == 0) {
+         this.applyPanelCols(mouseX, width, height);
+      }
+      if (this.draggingPanelRows && button == 0) {
+         this.applyPanelRows(mouseX, width, height);
       }
       return true;
    }
@@ -429,7 +490,7 @@ public final class CreativeSettingsPanel {
       int px = this.panelX(width);
       int py = this.panelY(height);
       int pw = this.panelW();
-      int ph = this.panelH();
+      int ph = this.panelH(height);
       int pad = this.pad();
       int head = this.headH();
       int text = p.text();
@@ -468,7 +529,27 @@ public final class CreativeSettingsPanel {
 
       this.drawLabel(g, font, Component.translatable("creativeinv.config.label.panel"), px + pad, ROW_PANEL, height, text, shadow);
       this.drawSegments(g, font, p, vanilla, radius, ROW_PANEL, panelLabels(),
-            CreativeConfig.PANEL_SIZES.indexOf(CreativeConfig.panelSize()), mouseX, mouseY, width, height);
+            CreativeConfig.panelPresetIndex(), mouseX, mouseY, width, height);
+
+      this.drawLabel(g, font, Component.translatable("creativeinv.config.label.panel_cols"), px + pad,
+            ROW_PANEL_COLS, height, text, shadow);
+      int panelCols = CreativeConfig.panelCols();
+      Component colsLabel = panelCols <= 0
+            ? Component.translatable("creativeinv.config.value.auto")
+            : Component.translatable("creativeinv.config.cols.value", panelCols);
+      this.drawSlider(g, font, p, vanilla, radius, ROW_PANEL_COLS,
+            CreativeSettingsLayout.colsToSlider(panelCols), 0, CreativeSettingsLayout.COLS_SLIDER_MAX,
+            colsLabel, this.draggingPanelCols, width, height, mouseX, mouseY, text, shadow);
+
+      this.drawLabel(g, font, Component.translatable("creativeinv.config.label.panel_rows"), px + pad,
+            ROW_PANEL_ROWS, height, text, shadow);
+      int panelRows = CreativeConfig.panelRows();
+      Component rowsLabel = panelRows <= 0
+            ? Component.translatable("creativeinv.config.value.auto")
+            : Component.translatable("creativeinv.config.rows.value", panelRows);
+      this.drawSlider(g, font, p, vanilla, radius, ROW_PANEL_ROWS,
+            CreativeSettingsLayout.rowsToSlider(panelRows), 0, CreativeSettingsLayout.ROWS_SLIDER_MAX,
+            rowsLabel, this.draggingPanelRows, width, height, mouseX, mouseY, text, shadow);
 
       this.drawLabel(g, font, Component.translatable("creativeinv.config.label.cell"), px + pad, ROW_CELL, height, text, shadow);
       int cell = CreativeConfig.cellSize();
@@ -530,20 +611,20 @@ public final class CreativeSettingsPanel {
       } else {
          UiDraw.pixelRound(g, done.x, done.y, done.w, done.h, doneHover ? p.accentHover() : p.accent(), radius);
       }
-      Component doneLabel = Component.translatable("gui.done");
+      Component doneLabel = Component.translatable("creativeinv.config.close");
       var doneText = UiDraw.truncate(doneLabel, done.w - 8);
       g.drawString(font, doneText, done.x + (done.w - font.width(doneText)) / 2, UiDraw.textY(done.y, done.h),
             p.accentText(), shadow);
    }
 
    private void drawLabel(GuiGraphics g, Font font, Component label, int x, int row, int height, int color, boolean shadow) {
-      g.drawString(font, label, x, UiDraw.textY(this.rowY(row, height), this.rowH()), color, shadow);
+      g.drawString(font, label, x, UiDraw.textY(this.rowY(row, height), this.rowH(height)), color, shadow);
    }
 
    private static List<Component> panelLabels() {
       List<Component> out = new ArrayList<>();
-      for (String id : CreativeConfig.PANEL_SIZES) {
-         out.add(Component.translatable("creativeinv.config.panel." + id));
+      for (CreativeLayout.PanelPreset preset : CreativeConfig.panelPresets()) {
+         out.add(Component.translatable("creativeinv.config.preset." + preset.id()));
       }
       return out;
    }
@@ -651,7 +732,7 @@ public final class CreativeSettingsPanel {
       Rect track = this.sliderTrack(row, width, height);
       int rowY = this.rowY(row, height);
       g.drawString(font, UiDraw.truncate(valueLabel, this.valueW() - 4), this.controlX(width),
-            UiDraw.textY(rowY, this.rowH()), text, shadow);
+            UiDraw.textY(rowY, this.rowH(height)), text, shadow);
       if (vanilla) {
          g.fill(track.x, track.y, track.x + track.w, track.y + track.h, p.borderStrong());
       } else {
@@ -663,7 +744,7 @@ public final class CreativeSettingsPanel {
       int fillTo = Math.min(track.x + track.w, knobX + knobW / 2);
       UiDraw.rect(g, track.x, track.y, Math.max(0, fillTo - track.x), track.h, p.accent());
       boolean knobHover = dragging
-            || new Rect(track.x - 8, rowY, track.w + 16, this.rowH()).hit(mouseX, mouseY);
+            || new Rect(track.x - 8, rowY, track.w + 16, this.rowH(height)).hit(mouseX, mouseY);
       int knobY = track.y - 4;
       if (vanilla) {
          g.fill(knobX, knobY, knobX + knobW, knobY + 12, knobHover ? p.bg() : p.surface());

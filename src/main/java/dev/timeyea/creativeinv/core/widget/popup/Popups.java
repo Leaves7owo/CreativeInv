@@ -20,6 +20,8 @@ public final class Popups {
    private static final Anim dim = new Anim(0.0F, 160, Ease.OUT_CUBIC);
    @Nullable
    private static Screen owner;
+   private static int seenW;
+   private static int seenH;
 
    public static void open(Popup popup) {
       Screen current = Minecraft.getInstance().screen;
@@ -77,6 +79,19 @@ public final class Popups {
    }
 
    public static void render(GuiGraphics g, int mouseX, int mouseY, float partialTick, int w, int h) {
+      if (STACK.isEmpty() && CLOSING.isEmpty() && dim.get() <= 0.01F) {
+         return;
+      }
+      if (w != seenW || h != seenH) {
+         seenW = w;
+         seenH = h;
+         for (Popup p : STACK) {
+            p.onResized(w, h);
+         }
+         for (Popup p : CLOSING) {
+            p.onResized(w, h);
+         }
+      }
       float d = dim.get();
       CLOSING.removeIf(Popup::closeFinished);
       boolean any = !STACK.isEmpty() || !CLOSING.isEmpty();

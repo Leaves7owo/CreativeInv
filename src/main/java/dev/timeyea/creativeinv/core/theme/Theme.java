@@ -2,6 +2,7 @@ package dev.timeyea.creativeinv.core.theme;
 
 import dev.timeyea.creativeinv.core.ModContext;
 import dev.timeyea.creativeinv.core.config.CoreConfig;
+import dev.timeyea.creativeinv.core.gfx.SmoothCorners;
 import dev.timeyea.creativeinv.core.screen.slot.Style;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -75,6 +76,7 @@ public final class Theme {
       dark = themed;
       vanilla = themed;
       globalStyle = cfg.style();
+      SmoothCorners.reset();
       activate(null);
 
       for (Runnable r : LISTENERS) {

@@ -35,22 +35,37 @@ final class SearchCorpus {
    private final Map<String, Set<String>> modKeyCache = new HashMap<>();
    @Nullable
    private Object nameTree;
-   private boolean indexStarted;
-   private boolean indexComplete;
-   private int indexProgress;
+   private boolean namesComplete;
+   private int namesProgress;
+   private boolean modsComplete;
+   private int modsProgress;
+   private boolean tagsComplete;
+   private int tagsProgress;
    @Nullable
    private volatile String[] tooltips;
    @Nullable
+   private String[] scopedTips;
+   @Nullable
    private volatile Object tooltipTree;
+   private final Map<String, TooltipHits> tooltipHits = new HashMap<>();
    private boolean tooltipsStarted;
    private boolean tooltipsComplete;
    private int tooltipProgress;
+
+   private static final class TooltipHits {
+      final BitSet matched = new BitSet();
+      int scanned;
+      @Nullable
+      BitSet complete;
+   }
 
    SearchCorpus(List<ItemStack> items) {
       this.items = items;
       this.size = items.size();
       this.names = new String[this.size];
-      this.indexComplete = this.size == 0;
+      this.namesComplete = this.size == 0;
+      this.modsComplete = this.size == 0;
+      this.tagsComplete = this.size == 0;
       this.tooltipsComplete = this.size == 0;
    }
 
@@ -59,65 +74,140 @@ final class SearchCorpus {
     * least one item when work remains. Returns true when any item was processed.
     */
    boolean advanceIndex(long budgetNanos) {
-      if (this.indexComplete) {
+      return this.advanceIndex(true, true, true, budgetNanos);
+   }
+
+   /**
+    * Advances only the index passes the current query needs: plain terms need names,
+    * {@code @} needs mod keys and {@code #} needs tags. Each active pass gets a slice of the
+    * budget and always makes at least one item of progress.
+    */
+   boolean advanceIndex(boolean wantNames, boolean wantMods, boolean wantTags, long budgetNanos) {
+      int active = (wantNames && !this.namesComplete ? 1 : 0)
+            + (wantMods && !this.modsComplete ? 1 : 0)
+            + (wantTags && !this.tagsComplete ? 1 : 0);
+      if (active == 0) {
          return false;
       }
 
-      if (!this.indexStarted) {
-         this.indexStarted = true;
+      long perPass = Math.max(0L, budgetNanos / active);
+      boolean progressed = false;
+      if (wantNames && !this.namesComplete) {
+         progressed |= this.advanceNames(perPass);
+      }
+      if (wantMods && !this.modsComplete) {
+         progressed |= this.advanceMods(perPass);
+      }
+      if (wantTags && !this.tagsComplete) {
+         progressed |= this.advanceTags(perPass);
+      }
+      return progressed;
+   }
+
+   private boolean advanceNames(long budgetNanos) {
+      if (this.nameTree == null) {
          this.nameTree = Pinyin.newTreeSearcher();
       }
-
       long start = System.nanoTime();
       boolean progressed = false;
-      while (this.indexProgress < this.size) {
-         int index = this.indexProgress;
-         this.indexItem(index);
-         this.indexProgress = index + 1;
+      while (this.namesProgress < this.size) {
+         int index = this.namesProgress++;
+         ItemStack stack = this.items.get(index);
+         if (stack == null || stack.isEmpty()) {
+            this.names[index] = "";
+         } else {
+            ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
+            String id = key.toString().toLowerCase(Locale.ROOT);
+            String name = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
+            this.names[index] = name + "\n" + id;
+            Pinyin.put(this.nameTree, name, index);
+         }
          progressed = true;
          if (System.nanoTime() - start >= budgetNanos) {
             break;
          }
       }
-
-      if (this.indexProgress >= this.size) {
-         this.indexComplete = true;
+      if (this.namesProgress >= this.size) {
+         this.namesComplete = true;
       }
-
       return progressed;
    }
 
-   private void indexItem(int index) {
-      ItemStack stack = this.items.get(index);
-      if (stack == null || stack.isEmpty()) {
-         this.names[index] = "";
-         return;
+   private boolean advanceMods(long budgetNanos) {
+      long start = System.nanoTime();
+      boolean progressed = false;
+      while (this.modsProgress < this.size) {
+         int index = this.modsProgress++;
+         ItemStack stack = this.items.get(index);
+         if (stack != null && !stack.isEmpty()) {
+            ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
+            for (String modKey : this.modKeys(key.getNamespace())) {
+               this.mods.computeIfAbsent(modKey, ignored -> new BitSet(this.size)).set(index);
+            }
+         }
+         progressed = true;
+         if (System.nanoTime() - start >= budgetNanos) {
+            break;
+         }
       }
-
-      ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-      String id = key.toString().toLowerCase(Locale.ROOT);
-      String name = stack.getHoverName().getString().toLowerCase(Locale.ROOT);
-      this.names[index] = name + "\n" + id;
-      if (this.nameTree != null) {
-         Pinyin.put(this.nameTree, name, index);
+      if (this.modsProgress >= this.size) {
+         this.modsComplete = true;
       }
+      return progressed;
+   }
 
-      for (String modKey : this.modKeys(key.getNamespace())) {
-         this.mods.computeIfAbsent(modKey, ignored -> new BitSet(this.size)).set(index);
-      }
-
+   private boolean advanceTags(long budgetNanos) {
+      long start = System.nanoTime();
+      boolean progressed = false;
+      while (this.tagsProgress < this.size) {
+         int index = this.tagsProgress++;
+         ItemStack stack = this.items.get(index);
+         if (stack != null && !stack.isEmpty()) {
       stack.getTags().forEach(tag -> {
          String tagKey = tag.location().toString().toLowerCase(Locale.ROOT);
          this.tags.computeIfAbsent(tagKey, ignored -> new BitSet(this.size)).set(index);
       });
+         }
+         progressed = true;
+         if (System.nanoTime() - start >= budgetNanos) {
+            break;
+         }
+      }
+      if (this.tagsProgress >= this.size) {
+         this.tagsComplete = true;
+      }
+      return progressed;
+   }
+
+   /**
+    * Drops the cached mod-key buckets so a renamed group or changed alias is reflected without
+    * redoing the name, pinyin or tag index. The next query refills the buckets within budget.
+    */
+   void reindexMods() {
+      this.modKeyCache.clear();
+      this.mods.clear();
+      this.modsProgress = 0;
+      this.modsComplete = this.size == 0;
    }
 
    boolean indexComplete() {
-      return this.indexComplete;
+      return this.namesComplete && this.modsComplete && this.tagsComplete;
+   }
+
+   boolean namesComplete() {
+      return this.namesComplete;
+   }
+
+   boolean modsComplete() {
+      return this.modsComplete;
+   }
+
+   boolean tagsComplete() {
+      return this.tagsComplete;
    }
 
    int indexProgress() {
-      return this.indexProgress;
+      return this.namesProgress;
    }
 
    int size() {
@@ -167,7 +257,7 @@ final class SearchCorpus {
 
    private BitSet matchPlain(String term) {
       BitSet out = new BitSet(this.size);
-      int limit = this.indexProgress;
+      int limit = this.namesProgress;
       for (int i = 0; i < limit; i++) {
          if (this.names[i].contains(term)) {
             out.set(i);
@@ -181,7 +271,53 @@ final class SearchCorpus {
       return out;
    }
 
-   private BitSet matchTooltip(String term) {
+   /**
+    * Evaluates a {@code $} term only over the items already selected by the other terms of
+    * the same query. Tooltips are built on demand for those candidates instead of paying for
+    * the full tooltip index.
+    */
+   BitSet matchTooltipScoped(String term, BitSet scope) {
+      BitSet out = new BitSet(this.size);
+      String[] tips = this.scopedTips;
+      if (tips == null) {
+         tips = new String[this.size];
+         this.scopedTips = tips;
+      }
+      Minecraft mc = Minecraft.getInstance();
+      TooltipFlag flag = TooltipFlag.Default.NORMAL.asCreative();
+      boolean pinyin = Pinyin.available();
+      for (int i = scope.nextSetBit(0); i >= 0; i = scope.nextSetBit(i + 1)) {
+         String tip = tips[i];
+         if (tip == null) {
+            tip = this.buildTooltip(this.items.get(i), mc, flag);
+            tips[i] = tip;
+         }
+         if (tip.isEmpty()) {
+            continue;
+         }
+         if (tip.contains(term)) {
+            out.set(i);
+            continue;
+         }
+         if (pinyin) {
+            if (tip.indexOf('\n') < 0) {
+               if (Pinyin.contains(tip, term)) {
+                  out.set(i);
+               }
+            } else {
+               for (String line : tip.split("\n")) {
+                  if (!line.isEmpty() && Pinyin.contains(line, term)) {
+                     out.set(i);
+                     break;
+                  }
+               }
+            }
+         }
+      }
+      return out;
+   }
+
+   BitSet matchTooltip(String term) {
       if (!this.tooltipsStarted) {
          this.advanceTooltips(0L);
       }
@@ -190,19 +326,35 @@ final class SearchCorpus {
          return new BitSet(this.size);
       }
 
-      int limit = this.tooltipProgress;
-      BitSet out = new BitSet(this.size);
-      for (int i = 0; i < limit; i++) {
-         if (tips[i].contains(term)) {
-            out.set(i);
+      TooltipHits hits = this.tooltipHits.get(term);
+      if (hits == null) {
+         if (this.tooltipHits.size() >= 32) {
+            this.tooltipHits.clear();
          }
+         hits = new TooltipHits();
+         this.tooltipHits.put(term, hits);
+      }
+      if (this.tooltipsComplete && hits.complete != null) {
+         return (BitSet)hits.complete.clone();
       }
 
+      int limit = this.tooltipProgress;
+      for (int i = hits.scanned; i < limit; i++) {
+         if (tips[i].contains(term)) {
+            hits.matched.set(i);
+         }
+      }
+      hits.scanned = limit;
+
+      BitSet out = (BitSet)hits.matched.clone();
       Object tree = this.tooltipTree;
       if (tree != null) {
          Pinyin.search(tree, term, this.size, out::set);
       }
 
+      if (this.tooltipsComplete) {
+         hits.complete = (BitSet)out.clone();
+      }
       return out;
    }
 

@@ -80,14 +80,19 @@ public final class SearchQuery {
 
    /** True when any term needs the item name/tag/mod index rather than only tooltips. */
    static boolean needsIndex(List<Group> groups) {
+      return usesPrefix(groups, '\0') || usesPrefix(groups, '@') || usesPrefix(groups, '#');
+   }
+
+   /** True when any positive or negative term uses the given prefix ({@code \0} = plain). */
+   static boolean usesPrefix(List<Group> groups, char prefix) {
       for (Group group : groups) {
          for (Term term : group.positive()) {
-            if (term.prefix() != '$') {
+            if (term.prefix() == prefix) {
                return true;
             }
          }
          for (Term term : group.negative()) {
-            if (term.prefix() != '$') {
+            if (term.prefix() == prefix) {
                return true;
             }
          }

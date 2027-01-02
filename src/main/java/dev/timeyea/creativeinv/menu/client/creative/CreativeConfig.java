@@ -2,10 +2,10 @@ package dev.timeyea.creativeinv.menu.client.creative;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.timeyea.creativeinv.client.CreativeScreenPolicy;
+import dev.timeyea.creativeinv.core.ConfigWriter;
 import dev.timeyea.creativeinv.core.JsonFiles;
 import dev.timeyea.creativeinv.core.ModContext;
 import dev.timeyea.creativeinv.core.theme.GridStyle;
@@ -14,13 +14,10 @@ import dev.timeyea.creativeinv.core.theme.SurfaceTexture;
 import dev.timeyea.creativeinv.core.theme.Theme;
 import dev.timeyea.creativeinv.core.theme.ThemeGroups;
 import dev.timeyea.creativeinv.core.theme.ThemePreset;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import net.minecraftforge.fml.loading.FMLPaths;
 
 /** Tiny client config: the user's creative tab/mod order, theme and screen preferences. */
@@ -47,7 +44,6 @@ public final class CreativeConfig {
     public static final String PANEL_AUTO = "auto";
     public static final String PANEL_MEDIUM = "medium";
     public static final String PANEL_SMALL = "small";
-    public static final List<String> PANEL_SIZES = List.of(PANEL_AUTO, PANEL_MEDIUM, PANEL_SMALL);
     public static final String SCREEN_CREATIVEINV = CreativeScreenPolicy.CREATIVEINV;
     public static final String SCREEN_VANILLA = CreativeScreenPolicy.VANILLA;
     public static final List<String> SCREENS = CreativeScreenPolicy.MODES;
@@ -71,89 +67,42 @@ public final class CreativeConfig {
     private static int sidebarWidth = SIDEBAR_WIDTH_AUTO;
     private static int cellSize = CELL_DEFAULT;
     private static String panelSize = PANEL_AUTO;
+    private static int panelCols = CreativeLayout.PANEL_COLS_AUTO;
+    private static int panelRows = CreativeLayout.PANEL_ROWS_AUTO;
     private static String screenMode = SCREEN_CREATIVEINV;
     private static final int SAVE_DELAY_TICKS = 20;
-    private static boolean dirty;
+    private static volatile long editGeneration;
+    private static volatile long persistedGeneration;
     private static int dirtyTicks;
 
     private CreativeConfig() {
     }
 
     public static void load() {
+        ConfigWriter.awaitIdle();
+        editGeneration = 0;
+        persistedGeneration = 0;
+        dirtyTicks = 0;
         Path source = Files.exists(FILE) ? FILE : (Files.exists(LEGACY_FILE) ? LEGACY_FILE : null);
         if (source == null) {
             return;
         }
         try {
-            boolean migrated = false;
             JsonObject obj = JsonParser.parseString(Files.readString(source, StandardCharsets.UTF_8)).getAsJsonObject();
-            if (obj.has("creativeTabOrder") && obj.get("creativeTabOrder").isJsonArray()) {
-                List<String> order = new ArrayList<>();
-                for (var element : obj.getAsJsonArray("creativeTabOrder")) {
-                    order.add(element.getAsString());
-                }
-                tabOrder = List.copyOf(order);
-            }
-            if (obj.has("modOrder") && obj.get("modOrder").isJsonArray()) {
-                List<String> order = new ArrayList<>();
-                for (var element : obj.getAsJsonArray("modOrder")) {
-                    if (element.isJsonPrimitive()) {
-                        order.add(element.getAsString());
-                    }
-                }
-                modOrder = ModOrder.normalize(order);
-            }
-            List<String> legacyOther = List.of();
-            if (obj.has("otherModOrder") && obj.get("otherModOrder").isJsonArray()) {
-                List<String> order = new ArrayList<>();
-                for (var element : obj.getAsJsonArray("otherModOrder")) {
-                    if (element.isJsonPrimitive()) {
-                        order.add(element.getAsString());
-                    }
-                }
-                legacyOther = ModOrder.normalize(order);
-                // The old two-zone sidebar was pinned groups followed by the other-mods bucket.
-                // Both become one flat group order.
-                List<String> merged = new ArrayList<>(modOrder);
-                merged.addAll(legacyOther);
-                modOrder = ModOrder.normalize(merged);
-                migrated = true;
-            }
-            boolean legacyNames = false;
-            if (obj.has("theme") && obj.get("theme").isJsonPrimitive()) {
-                String rawTheme = obj.get("theme").getAsString();
-                // "graphite" (and its older id "slate") migrate to Classic Dark.
-                String legacyTheme = rawTheme.trim().toLowerCase(Locale.ROOT);
-                legacyNames = "slate".equals(legacyTheme) || "graphite".equals(legacyTheme);
-                theme = normalizeTheme(rawTheme);
-            }
-            boolean legacyGrid = false;
-            if (obj.has("gridStyle") && obj.get("gridStyle").isJsonPrimitive()) {
-                String raw = obj.get("gridStyle").getAsString();
-                legacyGrid = "theme".equalsIgnoreCase(raw.trim());
-                gridStyle = legacyGrid ? GridStyle.fromLegacy(raw, theme).id() : normalizeGridStyle(raw);
-            }
-            if (obj.has("surfaceTexture") && obj.get("surfaceTexture").isJsonPrimitive()) {
-                surfaceTexture = normalizeSurfaceTexture(obj.get("surfaceTexture").getAsString());
-            }
-            if (obj.has("sidebarCollapsed") && obj.get("sidebarCollapsed").isJsonPrimitive()) {
-                sidebarCollapsed = obj.get("sidebarCollapsed").getAsBoolean();
-            }
-            if (obj.has("sidebarWidth") && obj.get("sidebarWidth").isJsonPrimitive()) {
-                sidebarWidth = normalizeSidebarWidth(obj.get("sidebarWidth").getAsInt());
-            }
-            if (obj.has("cellSize") && obj.get("cellSize").isJsonPrimitive()) {
-                cellSize = normalizeCell(obj.get("cellSize").getAsInt());
-            }
-            if (obj.has("panelSize") && obj.get("panelSize").isJsonPrimitive()) {
-                panelSize = normalizePanelSize(obj.get("panelSize").getAsString());
-            }
-            if (obj.has("screenMode") && obj.get("screenMode").isJsonPrimitive()) {
-                String rawScreen = obj.get("screenMode").getAsString();
-                legacyNames |= "slate".equalsIgnoreCase(rawScreen.trim());
-                screenMode = normalizeScreenMode(rawScreen);
-            }
-            if (legacyGrid || legacyNames || migrated || !FILE.equals(source)) {
+            CreativeConfigCodec.Parsed parsed = CreativeConfigCodec.parse(obj);
+            tabOrder = parsed.tabOrder();
+            modOrder = parsed.modOrder();
+            theme = parsed.theme();
+            gridStyle = parsed.gridStyle();
+            surfaceTexture = parsed.surfaceTexture();
+            sidebarCollapsed = parsed.sidebarCollapsed();
+            sidebarWidth = parsed.sidebarWidth();
+            cellSize = parsed.cellSize();
+            panelSize = parsed.panelSize();
+            panelCols = parsed.panelCols();
+            panelRows = parsed.panelRows();
+            screenMode = parsed.screenMode();
+            if (!parsed.futureSchema() && (parsed.needsRewrite() || !FILE.equals(source))) {
                 markDirty();
                 flush();
             }
@@ -169,7 +118,10 @@ public final class CreativeConfig {
             sidebarWidth = SIDEBAR_WIDTH_AUTO;
             cellSize = CELL_DEFAULT;
             panelSize = PANEL_AUTO;
+            panelCols = CreativeLayout.PANEL_COLS_AUTO;
+            panelRows = CreativeLayout.PANEL_ROWS_AUTO;
             screenMode = SCREEN_CREATIVEINV;
+            markDirty();
         }
     }
 
@@ -177,9 +129,12 @@ public final class CreativeConfig {
         return tabOrder;
     }
 
-    public static void store(List<String> order) {
-        tabOrder = List.copyOf(order);
-        markDirty();
+   public static void store(List<String> order) {
+        List<String> next = List.copyOf(order);
+        if (!next.equals(tabOrder)) {
+            tabOrder = next;
+            markDirty();
+        }
     }
 
     public static void reset() {
@@ -219,22 +174,16 @@ public final class CreativeConfig {
         return theme;
     }
 
-    public static void storeTheme(String id) {
-        theme = normalizeTheme(id);
-        markDirty();
+   public static void storeTheme(String id) {
+        String next = normalizeTheme(id);
+        if (!next.equals(theme)) {
+            theme = next;
+            markDirty();
+        }
     }
 
     public static String normalizeTheme(String id) {
-        if (id != null) {
-            String lower = id.trim().toLowerCase(Locale.ROOT);
-            if ("slate".equals(lower) || "graphite".equals(lower)) {
-                return THEME_CLASSIC_DARK;
-            }
-            if (THEMES.contains(lower)) {
-                return lower;
-            }
-        }
-        return THEME_VANILLA;
+        return CreativeConfigCodec.normalizeTheme(id);
     }
 
     public static String gridStyle() {
@@ -250,13 +199,7 @@ public final class CreativeConfig {
     }
 
     public static String normalizeGridStyle(String id) {
-        if (id != null) {
-            String lower = id.trim().toLowerCase(Locale.ROOT);
-            if (GRID_STYLES.contains(lower)) {
-                return lower;
-            }
-        }
-        return GRID_BEVEL;
+        return CreativeConfigCodec.normalizeGridStyle(id);
     }
 
     public static String surfaceTexture() {
@@ -289,9 +232,11 @@ public final class CreativeConfig {
         return sidebarCollapsed;
     }
 
-    public static void storeSidebarCollapsed(boolean value) {
-        sidebarCollapsed = value;
-        markDirty();
+   public static void storeSidebarCollapsed(boolean value) {
+        if (sidebarCollapsed != value) {
+            sidebarCollapsed = value;
+            markDirty();
+        }
     }
 
     /** Explicit sidebar width in pixels, or {@link #SIDEBAR_WIDTH_AUTO} for the size-derived width. */
@@ -346,29 +291,101 @@ public final class CreativeConfig {
     }
 
     public static int normalizeCell(int value) {
-        return Math.max(CELL_MIN, Math.min(CELL_MAX, value));
+        return CreativeConfigCodec.normalizeCell(value);
     }
 
     public static String panelSize() {
         return panelSize;
     }
 
-    public static void storePanelSize(String id) {
-        String normalized = normalizePanelSize(id);
-        if (!normalized.equals(panelSize)) {
-            panelSize = normalized;
-            markDirty();
-        }
+    public static String normalizePanelSize(String id) {
+        return CreativeConfigCodec.normalizePanelSize(id);
     }
 
-    public static String normalizePanelSize(String id) {
-        if (id != null) {
-            String lower = id.toLowerCase(Locale.ROOT);
-            if (PANEL_SIZES.contains(lower)) {
-                return lower;
-            }
+    public static List<CreativeLayout.PanelPreset> panelPresets() {
+        return CreativeLayout.PANEL_PRESETS;
+    }
+
+    /** Index of the quick preset matching the current explicit size, or -1 for a custom size. */
+    public static int panelPresetIndex() {
+        return CreativeLayout.presetIndex(panelCols, panelRows);
+    }
+
+    /**
+     * Applies a quick grid preset. Presets write explicit columns and rows and clear the legacy
+     * panel-size cap so the preset values are used verbatim.
+     */
+    public static boolean storePanelPreset(int index) {
+        List<CreativeLayout.PanelPreset> presets = CreativeLayout.PANEL_PRESETS;
+        if (index < 0 || index >= presets.size()) {
+            return false;
         }
-        return PANEL_AUTO;
+        CreativeLayout.PanelPreset preset = presets.get(index);
+        int nextCols = normalizePanelCols(preset.cols());
+        int nextRows = normalizePanelRows(preset.rows());
+        boolean changed = false;
+        if (!PANEL_AUTO.equals(panelSize)) {
+            panelSize = PANEL_AUTO;
+            changed = true;
+        }
+        if (nextCols != panelCols) {
+            panelCols = nextCols;
+            changed = true;
+        }
+        if (nextRows != panelRows) {
+            panelRows = nextRows;
+            changed = true;
+        }
+        if (changed) {
+            markDirty();
+        }
+        return changed;
+    }
+
+    /** Explicit column count for the creative grid, or 0 for the automatic size. */
+    public static int panelCols() {
+        return panelCols;
+    }
+
+    /** Explicit row count for the creative grid, or 0 for the automatic size. */
+    public static int panelRows() {
+        return panelRows;
+    }
+
+    public static void storePanelCols(int value) {
+        previewPanelCols(value);
+    }
+
+    public static boolean previewPanelCols(int value) {
+        int normalized = normalizePanelCols(value);
+        if (normalized == panelCols) {
+            return false;
+        }
+        panelCols = normalized;
+        markDirty();
+        return true;
+    }
+
+    public static void storePanelRows(int value) {
+        previewPanelRows(value);
+    }
+
+    public static boolean previewPanelRows(int value) {
+        int normalized = normalizePanelRows(value);
+        if (normalized == panelRows) {
+            return false;
+        }
+        panelRows = normalized;
+        markDirty();
+        return true;
+    }
+
+    public static int normalizePanelCols(int value) {
+        return CreativeLayout.normalizePanelCols(value);
+    }
+
+    public static int normalizePanelRows(int value) {
+        return CreativeLayout.normalizePanelRows(value);
     }
 
     public static String screenMode() {
@@ -400,6 +417,8 @@ public final class CreativeConfig {
         sidebarWidth = SIDEBAR_WIDTH_AUTO;
         cellSize = CELL_DEFAULT;
         panelSize = PANEL_AUTO;
+        panelCols = CreativeLayout.PANEL_COLS_AUTO;
+        panelRows = CreativeLayout.PANEL_ROWS_AUTO;
         screenMode = SCREEN_CREATIVEINV;
         markDirty();
         applyTheme();
@@ -407,14 +426,15 @@ public final class CreativeConfig {
 
     /** Writes pending config changes immediately; called on screen close, logout and reload. */
     public static void flush() {
-        if (dirty) {
+        if (editGeneration > persistedGeneration) {
             save();
         }
+        ConfigWriter.awaitIdle();
     }
 
     /** Debounces config writes: rapid edits within one second collapse into one file write. */
     public static void tick() {
-        if (!dirty) {
+        if (editGeneration <= persistedGeneration) {
             dirtyTicks = 0;
             return;
         }
@@ -425,32 +445,24 @@ public final class CreativeConfig {
     }
 
     private static void markDirty() {
-        dirty = true;
+        editGeneration++;
         dirtyTicks = 0;
     }
 
     private static void save() {
-        try {
-            JsonObject obj = new JsonObject();
-            obj.addProperty("theme", theme);
-            obj.addProperty("gridStyle", gridStyle);
-            obj.addProperty("surfaceTexture", surfaceTexture);
-            JsonArray arr = new JsonArray();
-            tabOrder.forEach(arr::add);
-            obj.add("creativeTabOrder", arr);
-            JsonArray mods = new JsonArray();
-            modOrder.forEach(mods::add);
-            obj.add("modOrder", mods);
-            obj.addProperty("sidebarCollapsed", sidebarCollapsed);
-            obj.addProperty("sidebarWidth", sidebarWidth);
-            obj.addProperty("cellSize", cellSize);
-            obj.addProperty("panelSize", panelSize);
-            obj.addProperty("screenMode", screenMode);
-            JsonFiles.writeAtomically(FILE, GSON.toJson(obj));
-            dirty = false;
-            dirtyTicks = 0;
-        } catch (IOException e) {
-            ModContext.LOGGER.warn("Could not write {}", FILE, e);
-        }
+        long generation = editGeneration;
+        JsonObject obj = CreativeConfigCodec.toJson(tabOrder, modOrder, theme, gridStyle, surfaceTexture,
+                sidebarCollapsed, sidebarWidth, cellSize, panelSize, panelCols, panelRows, screenMode);
+        String json = GSON.toJson(obj);
+        ConfigWriter.submit(FILE, json, (ok, error) -> {
+            if (ok) {
+                if (generation > persistedGeneration) {
+                    persistedGeneration = generation;
+                }
+            } else {
+                ModContext.LOGGER.warn("Could not write {}", FILE, error);
+            }
+        });
     }
+
 }

@@ -42,4 +42,19 @@ class SearchHistoryTest {
       assertEquals("q5", SearchHistory.get(0));
       assertEquals("q104", SearchHistory.get(99));
    }
+
+   @Test
+   void deduplicatesIgnoringCase() {
+      SearchHistory.add("Stone");
+      SearchHistory.add("stone");
+      assertEquals(1, SearchHistory.size());
+      assertEquals("stone", SearchHistory.get(0));
+   }
+
+   @Test
+   void getClampsOutOfRangeIndexes() {
+      SearchHistory.add("a");
+      assertEquals("a", SearchHistory.get(-1));
+      assertEquals("a", SearchHistory.get(5));
+   }
 }

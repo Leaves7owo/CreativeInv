@@ -26,3 +26,6 @@ Thumbs.db
 
 # Local backup (not uploaded)
 CHANGELOG.backup.md
+
+# Local build version counter
+.local-version

@@ -20,7 +20,7 @@ public final class SearchHistory {
          return;
       }
 
-      HISTORY.remove(text);
+      HISTORY.removeIf(entry -> entry.equalsIgnoreCase(text));
       HISTORY.add(text);
       while (HISTORY.size() > MAX_HISTORY) {
          HISTORY.removeFirst();
@@ -32,6 +32,9 @@ public final class SearchHistory {
    }
 
    public static String get(int index) {
-      return HISTORY.get(index);
+      if (HISTORY.isEmpty()) {
+         return "";
+      }
+      return HISTORY.get(Math.max(0, Math.min(index, HISTORY.size() - 1)));
    }
 }

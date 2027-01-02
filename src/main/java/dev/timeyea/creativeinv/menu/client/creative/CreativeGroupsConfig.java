@@ -6,8 +6,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.timeyea.creativeinv.core.ConfigWriter;
 import dev.timeyea.creativeinv.core.JsonFiles;
 import dev.timeyea.creativeinv.core.ModContext;
+import dev.timeyea.creativeinv.menu.client.creative.search.SearchEngine;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -33,23 +35,25 @@ public final class CreativeGroupsConfig {
    private static final int SCHEMA = 2;
    private static @Nullable CreativeEditHistory session;
    private static List<ModGroupDef> definitions = List.of();
-   private static @Nullable List<LegacyGroup> legacy;
+   private static @Nullable List<CreativeGroupsCodec.LegacyGroup> legacy;
    private static boolean loaded;
    private static final int SAVE_DELAY_TICKS = 20;
-   private static boolean dirty;
+   private static volatile long editGeneration;
+   private static volatile long persistedGeneration;
    private static int dirtyTicks;
+   private static @Nullable Map<String, Set<String>> aliasCache;
 
    private CreativeGroupsConfig() {
    }
 
-   private record LegacyGroup(@Nullable String anchor, @Nullable String id, @Nullable String name, List<String> members) {
-   }
-
    public static void load() {
+      ConfigWriter.awaitIdle();
       loaded = true;
       legacy = null;
-      dirty = false;
+      editGeneration = 0;
+      persistedGeneration = 0;
       dirtyTicks = 0;
+      aliasCache = null;
       clearSessionHistory();
       if (!Files.isRegularFile(FILE)) {
          definitions = List.of();
@@ -65,28 +69,24 @@ public final class CreativeGroupsConfig {
             return;
          }
          JsonObject root = rootElement.getAsJsonObject();
-         int schema = 0;
-         JsonElement schemaElement = root.get("schema");
-         if (schemaElement != null && schemaElement.isJsonPrimitive()) {
-            try {
-               schema = schemaElement.getAsInt();
-            } catch (RuntimeException ignored) {
-               schema = 0;
-            }
-         }
-         JsonElement groupsElement = root.get("groups");
-         if (groupsElement == null || !groupsElement.isJsonArray()) {
+         CreativeGroupsCodec.Parsed parsed;
+         try {
+            parsed = CreativeGroupsCodec.parse(root);
+         } catch (IllegalArgumentException e) {
             ModContext.LOGGER.warn("Could not read {}: missing groups array", FILE);
             JsonFiles.backupCorrupt(FILE);
             definitions = List.of();
             return;
          }
-         JsonArray groups = groupsElement.getAsJsonArray();
-         if (schema >= 2) {
-            definitions = ModGroupDefs.normalize(readModern(groups));
+         if (parsed.modern()) {
+            definitions = parsed.definitions();
          } else {
-            legacy = readLegacy(groups);
+            legacy = parsed.legacy();
             definitions = List.of();
+         }
+         if (parsed.needsRewrite()) {
+            markDirty();
+            flush();
          }
       } catch (IOException | RuntimeException e) {
          ModContext.LOGGER.warn("Could not read {}", FILE, e);
@@ -94,65 +94,6 @@ public final class CreativeGroupsConfig {
          definitions = List.of();
          legacy = null;
       }
-   }
-
-   private static List<ModGroupDef> readModern(JsonArray groups) {
-      List<ModGroupDef> out = new ArrayList<>();
-      for (int i = 0; i < groups.size(); i++) {
-         JsonElement element = groups.get(i);
-         if (!element.isJsonObject()) {
-            ModContext.LOGGER.warn("Skipped group #{} in {}: not an object", i, FILE);
-            continue;
-         }
-         JsonObject obj = element.getAsJsonObject();
-         String id = string(obj, "id");
-         if (id == null || id.isBlank()) {
-            ModContext.LOGGER.warn("Skipped group #{} in {}: needs 'id'", i, FILE);
-            continue;
-         }
-         List<String> tabs = new ArrayList<>();
-         JsonElement tabsElement = obj.get("tabs");
-         if (tabsElement != null && tabsElement.isJsonArray()) {
-            for (JsonElement tab : tabsElement.getAsJsonArray()) {
-               if (tab.isJsonPrimitive() && tab.getAsJsonPrimitive().isString()) {
-                  tabs.add(tab.getAsString());
-               }
-            }
-         }
-         // Old "icon", "anchor" and "members" fields are deliberately ignored.
-         out.add(new ModGroupDef(id, string(obj, "name"), tabs));
-      }
-      return out;
-   }
-
-   private static List<LegacyGroup> readLegacy(JsonArray groups) {
-      List<LegacyGroup> out = new ArrayList<>();
-      for (int i = 0; i < groups.size(); i++) {
-         JsonElement element = groups.get(i);
-         if (!element.isJsonObject()) {
-            ModContext.LOGGER.warn("Skipped group #{} in {}: not an object", i, FILE);
-            continue;
-         }
-         JsonObject obj = element.getAsJsonObject();
-         String anchor = string(obj, "anchor");
-         String id = string(obj, "id");
-         String name = string(obj, "name");
-         List<String> members = new ArrayList<>();
-         JsonElement membersElement = obj.get("members");
-         if (membersElement != null && membersElement.isJsonArray()) {
-            for (JsonElement member : membersElement.getAsJsonArray()) {
-               if (member.isJsonPrimitive() && member.getAsJsonPrimitive().isString()) {
-                  members.add(member.getAsString());
-               }
-            }
-         }
-         if ((anchor == null || anchor.isBlank()) && (id == null || id.isBlank())) {
-            ModContext.LOGGER.warn("Skipped legacy group #{} in {}: needs 'anchor' or 'id'", i, FILE);
-            continue;
-         }
-         out.add(new LegacyGroup(anchor, id, name, List.copyOf(members)));
-      }
-      return out;
    }
 
    /**
@@ -171,7 +112,7 @@ public final class CreativeGroupsConfig {
       }
       List<ModGroupDef> out = new ArrayList<>();
       Map<String, String> remap = new LinkedHashMap<>();
-      for (LegacyGroup old : legacy) {
+      for (CreativeGroupsCodec.LegacyGroup old : legacy) {
          List<String> tabs = new ArrayList<>();
          String newId;
          String name;
@@ -238,7 +179,6 @@ public final class CreativeGroupsConfig {
       legacy = null;
       clearSessionHistory();
       markDirty();
-      flush();
       if (!remap.isEmpty()) {
          List<String> stored = CreativeConfig.modOrder();
          List<String> next = new ArrayList<>(stored.size());
@@ -246,7 +186,6 @@ public final class CreativeGroupsConfig {
             next.add(remap.getOrDefault(id, id));
          }
          CreativeConfig.remapModOrder(next);
-         CreativeConfig.flush();
       }
    }
 
@@ -257,7 +196,12 @@ public final class CreativeGroupsConfig {
 
    public static Map<String, Set<String>> aliases() {
       ensureLoaded();
-      return ModGroupDefs.aliases(definitions);
+      Map<String, Set<String>> cached = aliasCache;
+      if (cached == null) {
+         cached = ModGroupDefs.aliases(definitions);
+         aliasCache = cached;
+      }
+      return cached;
    }
 
    public static Set<String> namesFor(String namespace) {
@@ -431,16 +375,49 @@ public final class CreativeGroupsConfig {
       return true;
    }
 
+   /**
+    * Commits a whole management-panel draft in one step: group definitions, global tab order and
+    * group/mod order. The whole combination shares a single undo entry.
+    */
+   public static boolean restoreDraft(
+         @Nullable List<ModGroupDef> nextDefs,
+         @Nullable List<String> nextTabOrder,
+         @Nullable List<String> nextModOrder) {
+      ensureLoaded();
+      List<ModGroupDef> normalized = ModGroupDefs.normalize(nextDefs);
+      List<String> order = ModOrder.normalize(nextTabOrder);
+      List<String> mods = ModOrder.normalize(nextModOrder);
+      boolean defsChanged = !normalized.equals(definitions);
+      boolean orderChanged = !order.equals(CreativeConfig.stored());
+      boolean modChanged = !mods.equals(CreativeConfig.modOrder());
+      if (!defsChanged && !orderChanged && !modChanged) {
+         return false;
+      }
+      recordUndo();
+      if (orderChanged) {
+         CreativeConfig.store(order);
+      }
+      if (modChanged) {
+         CreativeConfig.storeModOrder(mods);
+      }
+      if (defsChanged) {
+         definitions = normalized;
+      }
+      markDirty();
+      return true;
+   }
+
    /** Writes pending group changes immediately; called on panel/screen close, logout and reload. */
    public static void flush() {
-      if (dirty) {
+      if (editGeneration > persistedGeneration) {
          save();
       }
+      ConfigWriter.awaitIdle();
    }
 
    /** Debounces group-file writes so rapid edits and undo operations share one write. */
    public static void tick() {
-      if (!dirty) {
+      if (editGeneration <= persistedGeneration) {
          dirtyTicks = 0;
          return;
       }
@@ -451,8 +428,10 @@ public final class CreativeGroupsConfig {
    }
 
    private static void markDirty() {
-      dirty = true;
+      editGeneration++;
       dirtyTicks = 0;
+      aliasCache = null;
+      SearchEngine.invalidateModNames();
    }
 
    private static void recordUndo() {
@@ -469,37 +448,32 @@ public final class CreativeGroupsConfig {
    }
 
    private static void save() {
-      try {
-         JsonObject root = new JsonObject();
-         root.addProperty("schema", SCHEMA);
-         JsonArray groups = new JsonArray();
-         for (ModGroupDef def : definitions) {
-            JsonObject obj = new JsonObject();
-            obj.addProperty("id", def.id());
-            if (def.name() != null) {
-               obj.addProperty("name", def.name());
-            }
-            JsonArray tabs = new JsonArray();
-            def.tabs().forEach(tabs::add);
-            obj.add("tabs", tabs);
-            groups.add(obj);
+      long generation = editGeneration;
+      JsonObject root = new JsonObject();
+      root.addProperty("schema", SCHEMA);
+      JsonArray groups = new JsonArray();
+      for (ModGroupDef def : definitions) {
+         JsonObject obj = new JsonObject();
+         obj.addProperty("id", def.id());
+         if (def.name() != null) {
+            obj.addProperty("name", def.name());
          }
-         root.add("groups", groups);
-         JsonFiles.writeAtomically(FILE, GSON.toJson(root));
-         dirty = false;
-         dirtyTicks = 0;
-      } catch (IOException e) {
-         ModContext.LOGGER.warn("Could not write {}", FILE, e);
+         JsonArray tabs = new JsonArray();
+         def.tabs().forEach(tabs::add);
+         obj.add("tabs", tabs);
+         groups.add(obj);
       }
-   }
-
-   @Nullable
-   private static String string(JsonObject obj, String key) {
-      JsonElement element = obj.get(key);
-      if (element == null || !element.isJsonPrimitive()) {
-         return null;
-      }
-      return element.getAsString();
+      root.add("groups", groups);
+      String json = GSON.toJson(root);
+      ConfigWriter.submit(FILE, json, (ok, error) -> {
+         if (ok) {
+            if (generation > persistedGeneration) {
+               persistedGeneration = generation;
+            }
+         } else {
+            ModContext.LOGGER.warn("Could not write {}", FILE, error);
+         }
+      });
    }
 
    private static void ensureLoaded() {

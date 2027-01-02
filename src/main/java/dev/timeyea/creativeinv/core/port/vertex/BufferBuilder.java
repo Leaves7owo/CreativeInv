@@ -9,10 +9,6 @@ public class BufferBuilder extends Vertices.Writer {
    private final com.mojang.blaze3d.vertex.BufferBuilder vanilla;
    private boolean built;
 
-   public BufferBuilder(ByteBufferBuilder memory, Mode mode, VertexFormat format) {
-      this(memory.vanilla(), mode, format);
-   }
-
    BufferBuilder(com.mojang.blaze3d.vertex.BufferBuilder vanilla, Mode mode, VertexFormat format) {
       super(vanilla, Vertices.mask(format), format);
       this.vanilla = vanilla;

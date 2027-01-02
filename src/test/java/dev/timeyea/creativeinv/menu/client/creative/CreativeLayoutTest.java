@@ -3,6 +3,7 @@ package dev.timeyea.creativeinv.menu.client.creative;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class CreativeLayoutTest {
@@ -224,5 +225,74 @@ class CreativeLayoutTest {
       CreativeLayout l = CreativeLayout.compute(1920, 1060, new CreativeLayout.Settings(18, 500, false,
             CreativeLayout.PANEL_AUTO));
       assertEquals(200, l.sideW);
+   }
+
+   @Test
+   void explicitPanelSizeOverridesWindowDerivedColumnsAndRows() {
+      CreativeLayout.Settings settings = new CreativeLayout.Settings(18, 0, false, CreativeLayout.PANEL_AUTO, 20, 6);
+      CreativeLayout l = CreativeLayout.compute(640, 360, settings);
+      assertEquals(20, l.cols);
+      assertEquals(6, l.rows);
+      assertEquals(360, l.gridW);
+      assertEquals(137, l.gridBottom);
+      assertEquals(152, l.hotbarY);
+      assertEquals(177, l.imageHeight);
+      assertTrue(l.imageWidth <= 640);
+   }
+
+   @Test
+   void explicitPanelSizeClampsToTheScreen() {
+      CreativeLayout l = CreativeLayout.compute(640, 240,
+            new CreativeLayout.Settings(18, 0, false, CreativeLayout.PANEL_AUTO, 99, 99));
+      assertEquals(CreativeLayout.MAX_COLS, l.cols);
+      assertEquals(9, l.rows);
+      assertTrue(l.imageHeight <= 240);
+
+      CreativeLayout narrow = CreativeLayout.compute(320, 240,
+            new CreativeLayout.Settings(18, 200, false, CreativeLayout.PANEL_AUTO, 16, 10));
+      assertEquals(CreativeLayout.SIDE_MIN, narrow.sideW);
+      assertEquals(10, narrow.cols);
+      assertEquals(9, narrow.rows);
+      assertTrue(narrow.imageWidth <= 320);
+      assertTrue(narrow.imageHeight <= 240);
+   }
+
+   @Test
+   void explicitPanelSizeKeepsTheFixedInventoryWidthAndIsClamped() {
+      assertEquals(0, CreativeLayout.normalizePanelCols(0));
+      assertEquals(0, CreativeLayout.normalizePanelCols(-5));
+      assertEquals(CreativeLayout.MIN_COLS, CreativeLayout.normalizePanelCols(1));
+      assertEquals(CreativeLayout.MAX_COLS, CreativeLayout.normalizePanelCols(99));
+      assertEquals(15, CreativeLayout.normalizePanelCols(15));
+      assertEquals(0, CreativeLayout.normalizePanelRows(0));
+      assertEquals(CreativeLayout.MIN_ROWS, CreativeLayout.normalizePanelRows(1));
+      assertEquals(CreativeLayout.MAX_ROWS, CreativeLayout.normalizePanelRows(99));
+      assertEquals(8, CreativeLayout.normalizePanelRows(8));
+
+      CreativeLayout tinyCell = CreativeLayout.compute(640, 360,
+            new CreativeLayout.Settings(12, 0, false, CreativeLayout.PANEL_AUTO, 10, 8));
+      assertEquals(14, tinyCell.cols);
+      assertEquals(8, tinyCell.rows);
+      assertTrue(tinyCell.gridW >= 162);
+
+      CreativeLayout.Settings normalized = new CreativeLayout.Settings(18, 0, false, CreativeLayout.PANEL_AUTO, 99, 1);
+      assertEquals(CreativeLayout.MAX_COLS, normalized.panelCols());
+      assertEquals(CreativeLayout.MIN_ROWS, normalized.panelRows());
+   }
+
+   @Test
+   void quickPresetsMapToExplicitSizes() {
+      assertEquals(List.of("auto", "compact", "normal", "wide"),
+            CreativeLayout.PANEL_PRESETS.stream().map(CreativeLayout.PanelPreset::id).toList());
+      assertEquals(0, CreativeLayout.presetIndex(0, 0));
+      assertEquals(1, CreativeLayout.presetIndex(12, 8));
+      assertEquals(2, CreativeLayout.presetIndex(16, 9));
+      assertEquals(3, CreativeLayout.presetIndex(20, 11));
+      assertEquals(-1, CreativeLayout.presetIndex(15, 9));
+      assertEquals(-1, CreativeLayout.presetIndex(16, 8));
+      for (CreativeLayout.PanelPreset preset : CreativeLayout.PANEL_PRESETS) {
+         assertEquals(preset.cols(), CreativeLayout.normalizePanelCols(preset.cols()));
+         assertEquals(preset.rows(), CreativeLayout.normalizePanelRows(preset.rows()));
+      }
    }
 }
